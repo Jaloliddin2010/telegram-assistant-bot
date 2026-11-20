@@ -76,18 +76,16 @@ async def test_gemini_client_generate_missing_key():
 
 @pytest.mark.asyncio
 async def test_gemini_client_timeout(monkeypatch):
+    import time
     client = GeminiClient(api_key="fake_key", timeout=0.01)
 
-    class MockAsyncModels:
-        async def generate_content(self, *args, **kwargs):
-            await asyncio.sleep(1)
+    class MockModels:
+        def generate_content(self, *args, **kwargs):
+            time.sleep(0.5)
             return None
 
-    class MockAsyncClient:
-        models = MockAsyncModels()
-
     class MockSDKClient:
-        aio = MockAsyncClient()
+        models = MockModels()
 
     monkeypatch.setattr(client, "_get_sdk_client", lambda: MockSDKClient())
 

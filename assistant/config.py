@@ -9,6 +9,16 @@ from typing import Any, Mapping, Optional
 
 from dotenv import dotenv_values
 
+MODEL_ALIASES = {
+    "gemini-2.5-flash": "gemini-3.5-flash-lite",
+    "gemini-2.5-pro": "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-2.0-flash": "gemini-3.5-flash-lite",
+    "gemini-1.5-flash": "gemini-3.5-flash-lite",
+    "gemini-1.5-pro": "gemini-3.5-flash-lite",
+    "gemini-3.8-flash": "gemini-3.5-flash-lite",
+}
+
 SETTING_KEYS = [
     "TELEGRAM_BOT_TOKEN",
     "OWNER_ID",
@@ -39,7 +49,7 @@ class Settings:
     bot_token: str = field(default="", repr=False)
     gemini_api_key: str = field(default="", repr=False)
     auto_send: bool = False
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_temperature: float = 0.7
     gemini_timeout_seconds: int = 60
     limit_cooldown_minutes: int = 30
@@ -171,7 +181,8 @@ def load_settings(
         raise ConfigError(f"GEMINI_API_KEY in {loc} must not contain whitespace.")
 
     # 5. Gemini Model & Parameters
-    gemini_model = str(raw.get("GEMINI_MODEL") or "gemini-2.5-flash").strip()
+    gemini_model_raw = str(raw.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
+    gemini_model = MODEL_ALIASES.get(gemini_model_raw, gemini_model_raw)
     gemini_temperature = _parse_float("GEMINI_TEMPERATURE", raw.get("GEMINI_TEMPERATURE"), 0.7, loc, 0.0)
     gemini_timeout = _parse_int("GEMINI_TIMEOUT_SECONDS", raw.get("GEMINI_TIMEOUT_SECONDS"), 60, loc, 1)
     limit_cooldown = _parse_int("LIMIT_COOLDOWN_MINUTES", raw.get("LIMIT_COOLDOWN_MINUTES"), 30, loc, 1)

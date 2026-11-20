@@ -29,7 +29,7 @@ def test_default_settings_and_env_example():
         overrides={"TELEGRAM_BOT_TOKEN": "123:abc", "OWNER_ID": 42},
     )
     assert settings.auto_send is False
-    assert settings.gemini_model == "gemini-2.5-flash"
+    assert settings.gemini_model == "gemini-3.5-flash-lite"
     assert settings.gemini_temperature == 0.7
     assert settings.gemini_timeout_seconds == 60
     assert settings.limit_cooldown_minutes == 30

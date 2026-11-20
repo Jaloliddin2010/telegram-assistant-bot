@@ -112,7 +112,7 @@ class GeminiClient:
         self,
         api_key: str,
         *,
-        model: str = "gemini-2.5-flash",
+        model: str = "gemini-3.5-flash-lite",
         temperature: float = 0.7,
         timeout: int = 60,
         auth_label: str = "",
@@ -161,20 +161,12 @@ class GeminiClient:
                 temperature=self.temperature,
             )
 
-            # Use asynchronous models.generate_content if available, otherwise run in thread
-            if hasattr(client, "aio") and hasattr(client.aio, "models"):
-                resp = await client.aio.models.generate_content(
-                    model=self.model,
-                    contents=user_prompt,
-                    config=config,
-                )
-            else:
-                resp = await asyncio.to_thread(
-                    client.models.generate_content,
-                    model=self.model,
-                    contents=user_prompt,
-                    config=config,
-                )
+            resp = await asyncio.to_thread(
+                client.models.generate_content,
+                model=self.model,
+                contents=user_prompt,
+                config=config,
+            )
 
             if not resp or not resp.text:
                 raise GeminiError("Gemini returned an empty response.")
