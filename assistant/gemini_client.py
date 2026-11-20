@@ -161,16 +161,28 @@ class GeminiClient:
                 temperature=self.temperature,
             )
 
-            resp = await asyncio.to_thread(
-                client.models.generate_content,
-                model=self.model,
-                contents=user_prompt,
-                config=config,
-            )
-
-            if not resp or not resp.text:
-                raise GeminiError("Gemini returned an empty response.")
-            return str(resp.text).strip()
+            max_retries = 3
+            for attempt in range(max_retries):
+                try:
+                    resp = await asyncio.to_thread(
+                        client.models.generate_content,
+                        model=self.model,
+                        contents=user_prompt,
+                        config=config,
+                    )
+                    if not resp or not resp.text:
+                        raise GeminiError("Gemini returned an empty response.")
+                    return str(resp.text).strip()
+                except Exception as e:
+                    err_str = str(e)
+                    if (
+                        "503" in err_str
+                        or "UNAVAILABLE" in err_str
+                        or "high demand" in err_str
+                    ) and attempt < max_retries - 1:
+                        await asyncio.sleep(2 * (attempt + 1))
+                        continue
+                    raise
 
         try:
             return await asyncio.wait_for(_call(), timeout=self.timeout)
