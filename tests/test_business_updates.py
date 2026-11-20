@@ -1,0 +1,352 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+from aiogram.methods import GetBusinessConnection, SendMessage
+
+from assistant.gemini_client import (
+    GeminiAuthError,
+    GeminiError,
+    GeminiLimitError,
+    GeminiTimeout,
+)
+from assistant.prompts import SKIP_TOKEN
+from assistant.service import Outcome
+
+
+@pytest.mark.asyncio
+async def test_preview_mode_does_not_send_and_appends_file(make_harness):
+    harness = make_harness(auto_send=False, responses=["Salom, yaxshimisiz!"])
+    harness.set_connection("conn_1")
+
+    outcome = await harness.feed_business_message(
+        "Salom",
+        connection_id="conn_1",
+        chat_id=1001,
+        message_id=1,
+    )
+    assert outcome == Outcome.previewed
+
+    # Telegram SendMessage should NOT have been called
+    send_calls = [r for r in harness.session.requests if isinstance(r, SendMessage)]
+    assert len(send_calls) == 0
+
+    # Preview sink was called
+    assert len(harness.previews) == 1
+    assert harness.previews[0].reply == "Salom, yaxshimisiz!"
+
+    # Written to previews.jsonl
+    previews_file = harness.data_dir / "previews.jsonl"
+    assert previews_file.exists()
+    assert "Salom, yaxshimisiz!" in previews_file.read_text(encoding="utf-8")
+
+    # Unsent reply must NOT be in history
+    history = harness.assistant.history.get("conn_1:1001")
+    assert len(history) == 1
+    assert history[0]["role"] == "other"
+
+
+@pytest.mark.asyncio
+async def test_connection_lookup_and_cache(make_harness):
+    harness = make_harness(auto_send=False)
+    # Set connection in session so lookup succeeds
+    harness.set_connection("conn_lookup")
+
+    outcome = await harness.feed_business_message(
+        "Hi",
+        connection_id="conn_lookup",
+        chat_id=1002,
+        message_id=1,
+    )
+    assert outcome == Outcome.previewed
+
+    # Exactly one GetBusinessConnection request
+    lookups = [r for r in harness.session.requests if isinstance(r, GetBusinessConnection)]
+    assert len(lookups) == 1
+
+    # Second message on same connection should use cache (no new GetBusinessConnection)
+    await harness.feed_business_message(
+        "Hi again",
+        connection_id="conn_lookup",
+        chat_id=1002,
+        message_id=2,
+    )
+    lookups2 = [r for r in harness.session.requests if isinstance(r, GetBusinessConnection)]
+    assert len(lookups2) == 1
+
+
+@pytest.mark.asyncio
+async def test_foreign_and_disabled_connection(make_harness):
+    harness = make_harness()
+    # Foreign connection (different owner ID)
+    harness.set_connection("conn_foreign", user_id=99999999)
+    outcome = await harness.feed_business_message(
+        "Hey",
+        connection_id="conn_foreign",
+        chat_id=1003,
+        message_id=1,
+    )
+    assert outcome == Outcome.foreign_connection
+    assert len(harness.generator.calls) == 0
+
+    # Disabled connection
+    harness.set_connection("conn_disabled", is_enabled=False)
+    outcome2 = await harness.feed_business_message(
+        "Hey",
+        connection_id="conn_disabled",
+        chat_id=1004,
+        message_id=2,
+    )
+    assert outcome2 == Outcome.connection_disabled
+    assert len(harness.generator.calls) == 0
+
+
+@pytest.mark.asyncio
+async def test_owner_message_and_takeover(make_harness):
+    harness = make_harness(overrides={"owner_takeover_minutes": 10})
+    harness.set_connection("conn_1")
+
+    # Owner sends message in chat 2001
+    outcome = await harness.feed_business_message(
+        "O'zim javob berdim",
+        from_id=harness.owner_id,
+        chat_id=2001,
+        message_id=1,
+    )
+    assert outcome == Outcome.owner_message
+    assert len(harness.generator.calls) == 0
+
+    # Immediately after, friend writes in chat 2001 -> owner_active (suppressed)
+    outcome2 = await harness.feed_business_message(
+        "Rahmat",
+        from_id=55555,
+        chat_id=2001,
+        message_id=2,
+    )
+    assert outcome2 == Outcome.owner_active
+    assert len(harness.generator.calls) == 0
+
+    # Advance clock beyond takeover window (10 minutes = 600s)
+    harness.clock.advance(601)
+
+    # Friend writes again -> now bot replies
+    outcome3 = await harness.feed_business_message(
+        "Yana savolim bor",
+        from_id=55555,
+        chat_id=2001,
+        message_id=3,
+    )
+    assert outcome3 == Outcome.previewed
+    assert len(harness.generator.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_ignored_bot_messages(make_harness):
+    harness = make_harness()
+    harness.set_connection("conn_1")
+
+    # is_bot = True
+    outcome = await harness.feed_business_message(
+        "I am a bot",
+        from_id=777,
+        is_bot=True,
+        chat_id=3001,
+        message_id=1,
+    )
+    assert outcome == Outcome.ignored_bot
+
+    # via_business_bot = True
+    outcome2 = await harness.feed_business_message(
+        "Via business bot",
+        via_business_bot=True,
+        chat_id=3001,
+        message_id=2,
+    )
+    assert outcome2 == Outcome.ignored_bot
+    assert len(harness.generator.calls) == 0
+
+
+@pytest.mark.asyncio
+async def test_deduplication_and_restart_persistence(make_harness):
+    harness = make_harness()
+    harness.set_connection("conn_1")
+
+    outcome1 = await harness.feed_business_message("Test", chat_id=4001, message_id=100)
+    assert outcome1 == Outcome.previewed
+
+    # Duplicate message with same id
+    outcome2 = await harness.feed_business_message("Test", chat_id=4001, message_id=100)
+    assert outcome2 == Outcome.duplicate
+
+    # Simulate restart
+    harness.restart()
+    outcome3 = await harness.feed_business_message("Test", chat_id=4001, message_id=100)
+    assert outcome3 == Outcome.duplicate
+
+
+@pytest.mark.asyncio
+async def test_service_message_and_media_description(make_harness):
+    harness = make_harness()
+    harness.set_connection("conn_1")
+
+    # Service message with no text/media
+    outcome = await harness.feed_business_message(
+        "",
+        chat_id=5001,
+        message_id=1,
+        extra_fields={"text": None},
+    )
+    assert outcome == Outcome.unsupported
+
+    # Sticker
+    sticker_payload = {"sticker": {"file_id": "stk1", "file_unique_id": "u1", "type": "regular", "width": 512, "height": 512, "is_animated": False, "is_video": False, "emoji": "👍"}}
+    outcome2 = await harness.feed_business_message(
+        "",
+        chat_id=5001,
+        message_id=2,
+        extra_fields={"text": None, **sticker_payload},
+    )
+    assert outcome2 == Outcome.previewed
+    history = harness.assistant.history.get("conn_1:5001")
+    assert "[sticker] 👍" in history[-1]["text"]
+
+
+@pytest.mark.asyncio
+async def test_history_isolated_per_connection_and_chat(make_harness):
+    harness = make_harness()
+    harness.set_connection("conn_A")
+    harness.set_connection("conn_B")
+
+    await harness.feed_business_message("Hello from chat 1", connection_id="conn_A", chat_id=6001, message_id=1)
+    await harness.feed_business_message("Hello from chat 2", connection_id="conn_A", chat_id=6002, message_id=2)
+    await harness.feed_business_message("Hello from conn B", connection_id="conn_B", chat_id=6001, message_id=3)
+
+    hist_a1 = harness.assistant.history.get("conn_A:6001")
+    hist_a2 = harness.assistant.history.get("conn_A:6002")
+    hist_b1 = harness.assistant.history.get("conn_B:6001")
+
+    assert len(hist_a1) == 1 and "chat 1" in hist_a1[0]["text"]
+    assert len(hist_a2) == 1 and "chat 2" in hist_a2[0]["text"]
+    assert len(hist_b1) == 1 and "conn B" in hist_b1[0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_skip_token(make_harness):
+    harness = make_harness(responses=[SKIP_TOKEN])
+    harness.set_connection("conn_1")
+
+    outcome = await harness.feed_business_message("Ok", chat_id=7001, message_id=1)
+    assert outcome == Outcome.skipped
+    assert len(harness.previews) == 0
+
+
+@pytest.mark.asyncio
+async def test_auto_send_flow_and_chunking(make_harness):
+    long_reply = "A" * 4500  # Longer than 4000 characters
+    harness = make_harness(auto_send=True, responses=[long_reply])
+    harness.set_connection("conn_1")
+
+    outcome = await harness.feed_business_message("Savol", chat_id=8001, message_id=1)
+    assert outcome == Outcome.sent
+
+    # Verify SendMessage calls: split into 2 chunks (4000 and 500)
+    send_calls = [r for r in harness.session.requests if isinstance(r, SendMessage)]
+    assert len(send_calls) == 2
+    assert len(send_calls[0].text) == 4000
+    assert len(send_calls[1].text) == 500
+    assert send_calls[0].business_connection_id == "conn_1"
+
+    # Successfully sent reply added to history
+    history = harness.assistant.history.get("conn_1:8001")
+    assert len(history) == 2
+    assert history[1]["role"] == "owner"
+
+
+@pytest.mark.asyncio
+async def test_auto_send_permission_denied(make_harness):
+    harness = make_harness(auto_send=True)
+    # Connection has can_reply=False
+    harness.set_connection("conn_no_rights", can_reply=False)
+
+    outcome = await harness.feed_business_message("Hey", connection_id="conn_no_rights", chat_id=9001, message_id=1)
+    assert outcome == Outcome.permission_denied
+
+    send_calls = [r for r in harness.session.requests if isinstance(r, SendMessage)]
+    assert len(send_calls) == 0
+
+
+@pytest.mark.asyncio
+async def test_auto_send_owner_typed_during_generation(make_harness):
+    harness = make_harness(auto_send=True, overrides={"owner_takeover_minutes": 10})
+    harness.set_connection("conn_1")
+
+    # Set hook on generator to simulate owner typing before generation completes
+    async def _owner_types():
+        harness.assistant.takeovers[9002] = harness.clock() + 600
+
+    harness.generator.hook = _owner_types
+
+    outcome = await harness.feed_business_message("Savol", chat_id=9002, message_id=1)
+    assert outcome == Outcome.owner_active
+
+    send_calls = [r for r in harness.session.requests if isinstance(r, SendMessage)]
+    assert len(send_calls) == 0
+
+
+@pytest.mark.asyncio
+async def test_owner_commands_and_stranger_start(make_harness):
+    harness = make_harness()
+
+    # Owner /pause
+    await harness.feed_direct_message("/pause", from_id=harness.owner_id, is_command=True)
+    assert harness.assistant.state.paused is True
+
+    # Pause persists across restart
+    harness.restart()
+    assert harness.assistant.state.paused is True
+
+    # Owner /resume
+    await harness.feed_direct_message("/resume", from_id=harness.owner_id, is_command=True)
+    assert harness.assistant.state.paused is False
+
+    # Owner /status
+    await harness.feed_direct_message("/status", from_id=harness.owner_id, is_command=True)
+    last_msg = harness.session.requests[-1]
+    assert isinstance(last_msg, SendMessage)
+    assert "Assistant Status" in last_msg.text
+
+    # Stranger /start
+    stranger_id = 999999
+    await harness.feed_direct_message("/start", from_id=stranger_id, is_command=True)
+    last_msg2 = harness.session.requests[-1]
+    assert isinstance(last_msg2, SendMessage)
+    assert "shaxsiy yordamchi bot" in last_msg2.text
+    # Profile facts not leaked
+    assert "Alisher" not in last_msg2.text
+
+    # Stranger random message: ignored (no SendMessage added)
+    req_count = len(harness.session.requests)
+    await harness.feed_direct_message("Salom bot", from_id=stranger_id)
+    assert len(harness.session.requests) == req_count
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_and_resume(make_harness):
+    limit_err = GeminiLimitError("Rate limit hit", resets_at=1700001000.0)
+    harness = make_harness(responses=[limit_err])
+    harness.set_connection("conn_1")
+
+    outcome = await harness.feed_business_message("Test", chat_id=9003, message_id=1)
+    assert outcome == Outcome.limited
+    assert harness.assistant.state.limit_until == 1700001000.0
+
+    # While limited, another message also gets Outcome.limited without calling Gemini
+    outcome2 = await harness.feed_business_message("Test2", chat_id=9003, message_id=2)
+    assert outcome2 == Outcome.limited
+    assert len(harness.generator.calls) == 1
+
+    # /resume clears limit
+    harness.assistant.resume()
+    assert harness.assistant.state.limit_until == 0.0
