@@ -346,26 +346,38 @@ def build_router(assistant: Assistant) -> Router:
 
         wait_msg = await message.answer(
             f"⏳ <b>Gemini post va rasm tayyorlamoqda:</b> <i>{topic}</i>...\n"
-            f"<i>(1. Matn yozilmoqda → 2. Imagen 3 poster chizmoqda)</i>",
+            f"<i>(1. Matn yozilmoqda → 2. AI poster chizmoqda)</i>",
             parse_mode="HTML",
         )
         try:
             post_text = await assistant.generate_channel_post(topic)
-            await wait_msg.edit_text(f"⏳ <b>Matn tayyor! Endi Imagen 3 poster chizmoqda...</b>", parse_mode="HTML")
+            await wait_msg.edit_text("⏳ <b>Matn tayyor! Endi rasm chizmoqda...</b>", parse_mode="HTML")
             img_prompt = await assistant.generate_channel_image_prompt(topic, post_text)
-            img_bytes = await assistant.generate_channel_poster(img_prompt)
-
-            await wait_msg.edit_text(f"⏳ <b>Kanalga joylanmoqda...</b>", parse_mode="HTML")
-            await send_photo_to_channel(bot, chan, img_bytes, post_text)
-            await wait_msg.delete()
-            await message.answer_photo(
-                photo=BufferedInputFile(img_bytes, filename="preview.jpg"),
-                caption=f"✅ <b>Post va rasm kanalga muvaffaqiyatli chiqarildi!</b>\n\n{post_text}",
-                parse_mode="HTML",
-            )
+            try:
+                img_bytes = await assistant.generate_channel_poster(img_prompt)
+                await wait_msg.edit_text("⏳ <b>Kanalga joylanmoqda...</b>", parse_mode="HTML")
+                await send_photo_to_channel(bot, chan, img_bytes, post_text)
+                await wait_msg.delete()
+                await message.answer_photo(
+                    photo=BufferedInputFile(img_bytes, filename="preview.jpg"),
+                    caption=f"✅ <b>Post va rasm kanalga muvaffaqiyatli chiqarildi!</b>\n\n{post_text}",
+                    parse_mode="HTML",
+                )
+            except Exception as img_err:
+                logger.warning(f"Image generation failed during post_photo: {img_err}")
+                await wait_msg.edit_text("⏳ <b>Rasm chizilmadi, post matn ko'rinishida kanalga chiqarilmoqda...</b>", parse_mode="HTML")
+                await send_to_channel(bot, chan, post_text)
+                await wait_msg.delete()
+                prompt_hint = f"\n\n🎨 <b>Rasm prompti:</b>\n<code>{img_prompt}</code>" if img_prompt else ""
+                await message.answer(
+                    f"✅ <b>Post kanalga chiqarildi (faqat matn)!</b>\n"
+                    f"⚠️ <i>Rasm chizishda xatolik: {img_err}</i>\n\n"
+                    f"{post_text}{prompt_hint}",
+                    parse_mode="HTML",
+                )
         except Exception as e:
-            logger.error(f"Failed to post photo to channel: {e}")
-            await wait_msg.edit_text(f"❌ Rasmli post chiqarishda xatolik: {e}")
+            logger.error(f"Failed to post to channel: {e}")
+            await wait_msg.edit_text(f"❌ Post chiqarishda xatolik: {e}")
 
     @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("preview_photo"))
     async def cmd_preview_photo(message: Message) -> None:
@@ -380,9 +392,11 @@ def build_router(assistant: Assistant) -> Router:
 
         topic = args[1].strip()
         wait_msg = await message.answer(
-            f"⏳ <b>Gemini post va Imagen 3 poster tayyorlamoqda:</b> <i>{topic}</i>...",
+            f"⏳ <b>Gemini post va poster tayyorlamoqda:</b> <i>{topic}</i>...",
             parse_mode="HTML",
         )
+        post_text: Optional[str] = None
+        img_prompt: Optional[str] = None
         try:
             post_text = await assistant.generate_channel_post(topic)
             img_prompt = await assistant.generate_channel_image_prompt(topic, post_text)
@@ -422,7 +436,35 @@ def build_router(assistant: Assistant) -> Router:
             )
         except Exception as e:
             logger.error(f"Failed to preview photo post: {e}")
-            await wait_msg.edit_text(f"❌ Rasmli post tayyorlashda xatolik: {e}")
+            if post_text:
+                post_id = uuid.uuid4().hex[:8]
+                assistant.channel_store.add_pending_post(
+                    post_id=post_id,
+                    topic=topic,
+                    text=post_text,
+                    image_prompt=img_prompt,
+                )
+                kb = InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [
+                            InlineKeyboardButton(text="✅ Kanalga chiqarish (Matn)", callback_data=f"post:pub:{post_id}"),
+                            InlineKeyboardButton(text="🔄 Qayta yozish", callback_data=f"post:regen:{post_id}"),
+                        ],
+                        [
+                            InlineKeyboardButton(text="❌ Bekor qilish", callback_data=f"post:del:{post_id}"),
+                        ],
+                    ]
+                )
+                await wait_msg.delete()
+                prompt_hint = f"\n\n🎨 <b>Rasm uchun tayyor prompt:</b>\n<code>{img_prompt}</code>" if img_prompt else ""
+                await message.answer(
+                    f"⚠️ <b>Rasm generatsiya qilib bo'lmadi:</b> <i>{e}</i>\n\n"
+                    f"📝 <b>Lekin post matni tayyorlandi:</b>\n\n{post_text}{prompt_hint}",
+                    reply_markup=kb,
+                    parse_mode="HTML",
+                )
+            else:
+                await wait_msg.edit_text(f"❌ Rasmli post tayyorlashda xatolik: {e}")
 
     @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("preview_post"))
     async def cmd_preview_post(message: Message) -> None:
