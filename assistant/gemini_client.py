@@ -140,7 +140,11 @@ class GeminiClient:
                 )
             try:
                 from google import genai
-                self._sdk_client = genai.Client(api_key=self._api_key)
+                from google.genai import types
+
+                per_attempt_ms = int(min(float(self.timeout), 20.0) * 1000)
+                http_opts = types.HttpOptions(timeout=per_attempt_ms)
+                self._sdk_client = genai.Client(api_key=self._api_key, http_options=http_opts)
             except ImportError:
                 raise GeminiError(
                     "google-genai package is not installed. Run: pip install google-genai"
@@ -152,37 +156,80 @@ class GeminiClient:
         if not self._api_key:
             raise GeminiAuthError("GEMINI_API_KEY is not configured.")
 
+        deadline = time.monotonic() + self.timeout
+
         async def _call() -> str:
             client = self._get_sdk_client()
-            from google.genai import types
-
-            config = types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                temperature=self.temperature,
-            )
 
             max_retries = 3
+            last_err: Optional[Exception] = None
+
             for attempt in range(max_retries):
+                time_left = deadline - time.monotonic()
+                if time_left <= 0:
+                    raise GeminiTimeout(f"Gemini request timed out after {self.timeout}s.")
+
+                per_attempt_sec = max(0.01, min(time_left, 20.0))
+
+                config = None
                 try:
-                    resp = await asyncio.to_thread(
-                        client.models.generate_content,
-                        model=self.model,
-                        contents=user_prompt,
-                        config=config,
+                    from google.genai import types
+
+                    config = types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                        temperature=self.temperature,
+                        http_options=types.HttpOptions(
+                            timeout=int(per_attempt_sec * 1000)
+                        ),
+                    )
+                except Exception:
+                    config = None
+
+                try:
+                    call_kwargs: dict[str, Any] = {
+                        "model": self.model,
+                        "contents": user_prompt,
+                    }
+                    if config is not None:
+                        call_kwargs["config"] = config
+
+                    resp = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            client.models.generate_content,
+                            **call_kwargs,
+                        ),
+                        timeout=per_attempt_sec,
                     )
                     if not resp or not resp.text:
                         raise GeminiError("Gemini returned an empty response.")
                     return str(resp.text).strip()
+                except (asyncio.TimeoutError, TimeoutError) as te:
+                    last_err = te
+                    time_left = deadline - time.monotonic()
+                    if attempt < max_retries - 1 and time_left > 1.5:
+                        await asyncio.sleep(min(1.0, time_left / 2.0))
+                        continue
+                    raise GeminiTimeout(f"Gemini request timed out after {self.timeout}s.") from te
                 except Exception as e:
+                    last_err = e
                     err_str = str(e)
-                    if (
+                    is_transient = (
                         "503" in err_str
+                        or "500" in err_str
                         or "UNAVAILABLE" in err_str
                         or "high demand" in err_str
-                    ) and attempt < max_retries - 1:
-                        await asyncio.sleep(2 * (attempt + 1))
+                        or "timeout" in err_str.lower()
+                        or "connection" in err_str.lower()
+                    )
+                    time_left = deadline - time.monotonic()
+                    if is_transient and attempt < max_retries - 1 and time_left > 2.0:
+                        await asyncio.sleep(min(1.5 * (attempt + 1), time_left / 2.0))
                         continue
                     raise
+
+            if last_err:
+                raise last_err
+            raise GeminiError("Failed to generate response after retries.")
 
         try:
             return await asyncio.wait_for(_call(), timeout=self.timeout)

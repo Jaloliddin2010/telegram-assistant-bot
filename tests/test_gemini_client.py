@@ -91,3 +91,30 @@ async def test_gemini_client_timeout(monkeypatch):
 
     with pytest.raises(GeminiTimeout, match="timed out"):
         await client.generate("system prompt", "user prompt")
+
+
+@pytest.mark.asyncio
+async def test_gemini_client_retry_success(monkeypatch):
+    client = GeminiClient(api_key="fake_key", timeout=10)
+
+    attempts = 0
+
+    class MockResponse:
+        text = "Qayta urinish muvaffaqiyatli bo'ldi!"
+
+    class MockModels:
+        def generate_content(self, *args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise Exception("503 Service Unavailable: High demand")
+            return MockResponse()
+
+    class MockSDKClient:
+        models = MockModels()
+
+    monkeypatch.setattr(client, "_get_sdk_client", lambda: MockSDKClient())
+
+    reply = await client.generate("system prompt", "user prompt")
+    assert reply == "Qayta urinish muvaffaqiyatli bo'ldi!"
+    assert attempts == 2
