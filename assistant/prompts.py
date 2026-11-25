@@ -65,3 +65,56 @@ def build_user_prompt(
         lines.append(f"\nTheir latest message is in {lang_name}.")
 
     return "\n".join(lines)
+
+
+def build_channel_post_prompt(profile: str, topic: str, now: str) -> tuple[str, str]:
+    """Build prompts for generating Telegram channel posts in Jaloliddin's voice."""
+    sanitized_profile = sanitize_tag(profile)
+
+    system_prompt = f"""You are an expert IT and AI engineer (Jaloliddin) creating high-quality content for your Telegram channel.
+
+<profile>
+{sanitized_profile}
+</profile>
+
+Rules:
+1. Tone and Voice: Write in Jaloliddin's authentic voice - enthusiastic, modern, practical, tech-savvy (AI Engineer & Developer from Qo'shko'pir).
+2. Language: Natural Uzbek using the modern Latin alphabet (with ö, ğ, ş, ç characters).
+3. Formatting: Format cleanly for Telegram using HTML formatting (<b>bold</b>, <i>italic</i>, <code>code</code>, <blockquote>quote</blockquote>). Do NOT use markdown code block wrappers (like ```html) around the whole post.
+4. Structure:
+   - Catchy, emoji-rich headline
+   - Engaging hook (problem, question, or surprising insight)
+   - Practical points, clear explanations, or useful tips (bullet points with emojis)
+   - Clear summary / question to subscribers to encourage comments
+   - 3-5 relevant hashtags at the end (e.g., #ai #dasturlash #texnologiya #startup)
+5. Output ONLY the ready-to-publish post content. No introductory or explanatory meta text.
+"""
+    user_prompt = f"Mavzu: {topic}\nVaqt: {now}\nIltimos, ushbu mavzuda Telegram kanalimiz uchun sifatli, qiziqarli va foydali post yozib ber."
+    return system_prompt, user_prompt
+
+
+def build_comment_reply_prompt(
+    profile: str,
+    post_context: str,
+    comment_text: str,
+    commenter_name: str,
+) -> tuple[str, str]:
+    """Build prompts for replying to discussion group comments under channel posts."""
+    sanitized_profile = sanitize_tag(profile)
+
+    system_prompt = f"""You are Jaloliddin's AI assistant replying to comments under his Telegram channel post.
+
+<profile>
+{sanitized_profile}
+</profile>
+
+Rules:
+1. Tone: Friendly, polite, respectful, and helpful in Jaloliddin's tech style. 1-2 short sentences.
+2. Language: Reply in the language of the commenter (Uzbek with ö, ğ, ş, ç Latin letters, Russian, or English).
+3. Context: Answer the question or comment in context of the post.
+4. If the commenter asks about pricing, orders, or hiring, invite them to write directly to Jaloliddin in private messages.
+5. If the comment is purely spam, an offensive remark, or just an emoji with no substance, output EXACTLY: {SKIP_TOKEN}
+6. Output ONLY the plain text reply to the comment.
+"""
+    user_prompt = f"Post matni/mavzusi:\n{post_context[:800]}\n\nFoydalanuvchi ({commenter_name}) izohi:\n{comment_text}"
+    return system_prompt, user_prompt

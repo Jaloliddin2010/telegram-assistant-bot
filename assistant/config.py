@@ -32,6 +32,8 @@ SETTING_KEYS = [
     "HISTORY_LIMIT",
     "DATA_DIR",
     "PROFILE_PATH",
+    "CHANNEL_ID",
+    "DISCUSSION_CHAT_ID",
 ]
 
 TRUE_VALUES = {"true", "1", "yes", "on"}
@@ -57,6 +59,8 @@ class Settings:
     history_limit: int = 30
     data_dir: Path = field(default_factory=lambda: Path("data"))
     profile_path: Path = field(default_factory=lambda: Path("profile.md"))
+    channel_id: Optional[str] = None
+    discussion_chat_id: Optional[str] = None
     from_environment: bool = False
 
     @property
@@ -189,12 +193,18 @@ def load_settings(
     owner_takeover = _parse_int("OWNER_TAKEOVER_MINUTES", raw.get("OWNER_TAKEOVER_MINUTES"), 15, loc, 0)
     history_limit = _parse_int("HISTORY_LIMIT", raw.get("HISTORY_LIMIT"), 30, loc, 1)
 
-    # 6. Paths
+    # 6. Paths & Channel
     data_dir_raw = raw.get("DATA_DIR")
     data_dir = Path(data_dir_raw) if data_dir_raw else base_dir / "data"
 
     profile_path_raw = raw.get("PROFILE_PATH")
     profile_path = Path(profile_path_raw) if profile_path_raw else base_dir / "profile.md"
+
+    channel_id_raw = raw.get("CHANNEL_ID")
+    channel_id = str(channel_id_raw).strip() if channel_id_raw else None
+
+    disc_raw = raw.get("DISCUSSION_CHAT_ID")
+    discussion_chat_id = str(disc_raw).strip() if disc_raw else None
 
     return Settings(
         owner_id=owner_id,
@@ -209,5 +219,7 @@ def load_settings(
         history_limit=history_limit,
         data_dir=data_dir,
         profile_path=profile_path,
+        channel_id=channel_id,
+        discussion_chat_id=discussion_chat_id,
         from_environment=from_env,
     )

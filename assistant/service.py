@@ -25,8 +25,15 @@ from assistant.gemini_client import (
     make_gemini_client,
 )
 from assistant.language import detect_language
-from assistant.prompts import SKIP_TOKEN, build_system_prompt, build_user_prompt
+from assistant.prompts import (
+    SKIP_TOKEN,
+    build_channel_post_prompt,
+    build_comment_reply_prompt,
+    build_system_prompt,
+    build_user_prompt,
+)
 from assistant.store import (
+    ChannelStore,
     HistoryStore,
     RuntimeState,
     SeenMessages,
@@ -148,6 +155,11 @@ class Assistant:
         self.seen = SeenMessages(data_dir / "seen.json")
         self.state = RuntimeState(data_dir / "state.json")
         self.previews_path = data_dir / "previews.jsonl"
+        self.channel_store = ChannelStore(data_dir / "channel.json")
+        if self.settings.channel_id and not self.channel_store.channel_id:
+            self.channel_store.channel_id = self.settings.channel_id
+        if self.settings.discussion_chat_id and not self.channel_store.discussion_id:
+            self.channel_store.discussion_id = self.settings.discussion_chat_id
 
         self.connections: Dict[str, Any] = {}
         self.outcomes: Deque[Outcome] = deque(maxlen=100)
@@ -187,6 +199,58 @@ class Assistant:
             await bot.send_message(chat_id=self.settings.owner_id, text=text)
         except Exception as e:
             logger.warning(f"Failed to notify owner: {e}")
+
+    async def _notify_lead(self, bot: Any, preview: Preview, from_user: Any) -> None:
+        """Send CRM lead card to channel if enabled."""
+        if not self.channel_store.notify_leads or not self.channel_store.leads_channel_id:
+            return
+
+        now_str = datetime.fromtimestamp(self.clock()).strftime("%Y-%m-%d %H:%M:%S")
+        user_mention = preview.chat_name
+        if from_user:
+            if getattr(from_user, "username", None):
+                user_mention = f"@{from_user.username}"
+            else:
+                uid = getattr(from_user, "id", None)
+                fname = getattr(from_user, "first_name", "Mijoz")
+                user_mention = f"{fname} (ID: <code>{uid}</code>)" if uid else fname
+
+        lead_text = (
+            f"🔔 <b>Yangi mijoz murojaati!</b>\n\n"
+            f"👤 <b>Mijoz:</b> {user_mention}\n"
+            f"💬 <b>Xabar:</b> {preview.incoming}\n"
+            f"🤖 <b>Bot javobi:</b> {preview.reply}\n"
+            f"⏰ <b>Vaqt:</b> {now_str}"
+        )
+        try:
+            await bot.send_message(
+                chat_id=self.channel_store.leads_channel_id,
+                text=lead_text,
+                parse_mode="HTML",
+            )
+        except Exception as e:
+            logger.warning(f"Failed to forward lead to channel: {e}")
+
+    async def generate_channel_post(self, topic: str) -> str:
+        """Generate a Telegram channel post using Gemini in Jaloliddin's style."""
+        profile = read_profile(self.settings.profile_path)
+        now_str = datetime.fromtimestamp(self.clock()).strftime("%Y-%m-%d %H:%M:%S")
+        sys_p, usr_p = build_channel_post_prompt(profile, topic, now_str)
+        return await self.generator.generate(sys_p, usr_p)
+
+    async def generate_comment_reply(
+        self,
+        post_context: str,
+        comment_text: str,
+        user_name: str,
+    ) -> Optional[str]:
+        """Generate a reply to a channel post comment."""
+        profile = read_profile(self.settings.profile_path)
+        sys_p, usr_p = build_comment_reply_prompt(profile, post_context, comment_text, user_name)
+        reply = await self.generator.generate(sys_p, usr_p)
+        if not reply or reply.strip() == SKIP_TOKEN:
+            return None
+        return reply.strip()
 
     def on_business_connection(self, connection: Any) -> None:
         """Handle business connection update."""
@@ -347,6 +411,7 @@ class Assistant:
             if not self.settings.auto_send:
                 self.preview_sink(preview)
                 self._append_preview_file(preview)
+                await self._notify_lead(bot, preview, from_user)
                 return self._record_outcome(Outcome.previewed)
 
             # 12. Auto-send mode (AUTO_SEND=True)
@@ -403,6 +468,7 @@ class Assistant:
                 lang=lang,
                 ts=cur_now,
             )
+            await self._notify_lead(bot, preview, from_user)
             return self._record_outcome(Outcome.sent)
 
     def pause(self) -> None:
@@ -424,6 +490,9 @@ class Assistant:
             state_str = "RUNNING"
 
         active_takeovers = sum(1 for exp in self.takeovers.values() if exp > now)
+        chan_str = self.channel_store.channel_id or "Not configured"
+        leads_str = "Enabled" if self.channel_store.notify_leads else "Disabled"
+        comments_str = "Enabled" if self.channel_store.reply_comments else "Disabled"
 
         return (
             f"🤖 Assistant Status:\n"
@@ -431,7 +500,10 @@ class Assistant:
             f"- State: {state_str}\n"
             f"- Gemini Model: {self.settings.gemini_model}\n"
             f"- Known chats: {self.history.chat_count()}\n"
-            f"- Active takeovers: {active_takeovers}"
+            f"- Active takeovers: {active_takeovers}\n"
+            f"- Channel: {chan_str}\n"
+            f"- Channel Leads: {leads_str}\n"
+            f"- Channel Comments: {comments_str}"
         )
 
     def start_text(self) -> str:
@@ -453,6 +525,13 @@ class Assistant:
             "/status - Bot holati va statistikasini ko'rish\n"
             "/pause - Botni vaqtincha to'xtatish\n"
             "/resume - Botni qayta ishga tushirish\n\n"
+            "📢 Telegram Kanal buyruqlari:\n"
+            "/channel - Kanal sozlamalari va holati\n"
+            "/setchannel <@kanal> - Kanalni ulash\n"
+            "/post <mavzu> - Kanalga post chiqarish\n"
+            "/preview_post <mavzu> - Postni ko'rib chiqib chiqarish\n"
+            "/setleads <on/off> - CRM xabarlarini yoqish/o'chirish\n"
+            "/comments <on/off> - Izohlarga javobni yoqish/o'chirish\n\n"
             "💡 Eslatmalar:\n"
             f"- Agar chatda o'zingiz yozsangiz, bot {self.settings.owner_takeover_minutes} daqiqa jim turadi.\n"
             "- Bot pul, qarz, shaxsiy ma'lumotlar va uchrashuvlarga rozi bo'lmaydi.\n"

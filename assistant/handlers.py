@@ -1,17 +1,24 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Any
 
 from aiogram import F, Router
 from aiogram.filters import Command
-from aiogram.types import BusinessConnection, Message
+from aiogram.types import (
+    BusinessConnection,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 from assistant.service import Assistant
 
 logger = logging.getLogger("assistant")
 
-ALLOWED_UPDATES = ["message", "business_connection", "business_message"]
+ALLOWED_UPDATES = ["message", "business_connection", "business_message", "callback_query"]
 
 
 def build_router(assistant: Assistant) -> Router:
@@ -47,7 +54,277 @@ def build_router(assistant: Assistant) -> Router:
     async def cmd_owner_start(message: Message) -> None:
         await message.answer(assistant.start_text())
 
-    # 4. Direct /start from Non-Owner
+    # 4. Telegram Channel Integration Commands
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("channel"))
+    async def cmd_channel_status(message: Message) -> None:
+        cs = assistant.channel_store
+        chan = cs.channel_id or "❌ Ulanmagan (/setchannel orqali ulang)"
+        leads = "✅ Yoqilgan" if cs.notify_leads else "⏸ O'chirilgan"
+        comments = "✅ Yoqilgan" if cs.reply_comments else "⏸ O'chirilgan"
+        leads_ch = cs.leads_channel_id or "Asosiy kanal"
+        await message.answer(
+            f"📢 <b>Telegram Kanal Integratsiyasi</b>\n\n"
+            f"• <b>Asosiy kanal:</b> <code>{chan}</code>\n"
+            f"• <b>Mijoz murojaatlarini kanalga yuborish (CRM):</b> {leads} ({leads_ch})\n"
+            f"• <b>Post izohlariga avtomatik javob berish:</b> {comments}\n\n"
+            f"<b>Buyruqlar:</b>\n"
+            f"• <code>/post &lt;mavzu&gt;</code> — To'g'ridan-to'g'ri kanalga post chiqarish\n"
+            f"• <code>/preview_post &lt;mavzu&gt;</code> — Ko'rib chiqib, tugma orqali chiqarish\n"
+            f"• <code>/setchannel &lt;@kanal&gt;</code> — Kanalingizni ulash\n"
+            f"• <code>/setleads &lt;on/off&gt;</code> — CRM bildirishnomalarini yoqish/o'chirish\n"
+            f"• <code>/comments &lt;on/off&gt;</code> — Izohlarga avto-javobni yoqish/o'chirish",
+            parse_mode="HTML",
+        )
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("setchannel"))
+    async def cmd_set_channel(message: Message, bot: Any) -> None:
+        args = (message.text or "").split(maxsplit=1)
+        if len(args) < 2:
+            curr = assistant.channel_store.channel_id or "Ulanmagan"
+            await message.answer(
+                f"📢 Hozirgi ulangan kanal: <b>{curr}</b>\n\n"
+                "Kanalni ulash uchun: <code>/setchannel @kanal_nomi</code> yoki <code>/setchannel -100...</code> deb yozing.\n\n"
+                "<i>Eslatma: Botni kanalingizga Admin qilib qo'shib, unga 'Post Messages' (Xabarlarni chop etish) huquqini berishni unutmang!</i>",
+                parse_mode="HTML",
+            )
+            return
+
+        target_channel = args[1].strip()
+        try:
+            chat = await bot.get_chat(target_channel)
+            assistant.channel_store.channel_id = str(chat.id)
+            title = getattr(chat, "title", target_channel)
+            username = f"@{chat.username}" if getattr(chat, "username", None) else f"ID: {chat.id}"
+            await message.answer(
+                f"✅ <b>Kanal muvaffaqiyatli ulandi!</b>\n\n"
+                f"📢 <b>Nomi:</b> {title}\n"
+                f"🔗 <b>Manzil:</b> {username}\n\n"
+                f"Endi <code>/post &lt;mavzu&gt;</code> orqali to'g'ridan-to'g'ri post chiqarishingiz mumkin!",
+                parse_mode="HTML",
+            )
+        except Exception as e:
+            assistant.channel_store.channel_id = target_channel
+            await message.answer(
+                f"⚠️ Kanal saqlandi (<code>{target_channel}</code>), lekin tekshirishda xatolik bo'ldi: {e}\n\n"
+                f"Iltimos, botni kanalingizga <b>Admin</b> qilib qo'shganingizga va <b>Post Messages</b> ruxsatini berganingizga ishonch hosil qiling.",
+                parse_mode="HTML",
+            )
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("setleads"))
+    async def cmd_set_leads(message: Message) -> None:
+        args = (message.text or "").split()
+        if len(args) < 2:
+            status = "yoqilgan" if assistant.channel_store.notify_leads else "o'chirilgan"
+            await message.answer(
+                f"Mijoz murojaatlarini kanalga yuborish (CRM) hozir: <b>{status}</b>.\n"
+                f"O'zgartirish uchun: <code>/setleads on</code> yoki <code>/setleads off</code>",
+                parse_mode="HTML",
+            )
+            return
+        val = args[1].lower() in ("on", "1", "true", "ha", "yoq")
+        assistant.channel_store.notify_leads = val
+        state_word = "yoqildi" if val else "o'chirildi"
+        await message.answer(
+            f"✅ Mijoz murojaatlarini kanalga yuborish: <b>{state_word}</b>.",
+            parse_mode="HTML",
+        )
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("comments"))
+    async def cmd_set_comments(message: Message) -> None:
+        args = (message.text or "").split()
+        if len(args) < 2:
+            status = "yoqilgan" if assistant.channel_store.reply_comments else "o'chirilgan"
+            await message.answer(
+                f"Kanal izohlariga avtomatik javob berish hozir: <b>{status}</b>.\n"
+                f"O'zgartirish uchun: <code>/comments on</code> yoki <code>/comments off</code>",
+                parse_mode="HTML",
+            )
+            return
+        val = args[1].lower() in ("on", "1", "true", "ha", "yoq")
+        assistant.channel_store.reply_comments = val
+        state_word = "yoqildi" if val else "o'chirildi"
+        await message.answer(
+            f"✅ Kanal izohlariga avtomatik javob berish: <b>{state_word}</b>.",
+            parse_mode="HTML",
+        )
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("post"))
+    async def cmd_post(message: Message, bot: Any) -> None:
+        args = (message.text or "").split(maxsplit=1)
+        if len(args) < 2:
+            await message.answer(
+                "Iltimos, post mavzusini yozing.\n"
+                "Masalan: <code>/post Sun'iy intellekt va agentlar biznesda</code>",
+                parse_mode="HTML",
+            )
+            return
+
+        topic = args[1].strip()
+        chan = assistant.channel_store.channel_id
+        if not chan:
+            await message.answer(
+                "⚠️ Kanal ulanmagan! Avval <code>/setchannel @kanal_nomi</code> buyrug'i orqali kanalingizni ulang.",
+                parse_mode="HTML",
+            )
+            return
+
+        wait_msg = await message.answer(f"⏳ <b>Gemini post tayyorlamoqda:</b> <i>{topic}</i>...", parse_mode="HTML")
+        try:
+            post_text = await assistant.generate_channel_post(topic)
+            try:
+                await bot.send_message(chat_id=chan, text=post_text, parse_mode="HTML")
+            except Exception:
+                await bot.send_message(chat_id=chan, text=post_text)
+
+            await wait_msg.edit_text(
+                f"✅ <b>Post muvaffaqiyatli kanalga chiqarildi!</b>\n\n{post_text}",
+                parse_mode="HTML",
+            )
+        except Exception as e:
+            logger.error(f"Failed to post to channel: {e}")
+            await wait_msg.edit_text(f"❌ Post tayyorlash yoki yuborishda xatolik: {e}")
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("preview_post"))
+    async def cmd_preview_post(message: Message) -> None:
+        args = (message.text or "").split(maxsplit=1)
+        if len(args) < 2:
+            await message.answer(
+                "Iltimos, post mavzusini yozing.\n"
+                "Masalan: <code>/preview_post Dasturlashni o'rganishda 5 ta oltin qoida</code>",
+                parse_mode="HTML",
+            )
+            return
+
+        topic = args[1].strip()
+        wait_msg = await message.answer(f"⏳ <b>Gemini post tayyorlamoqda:</b> <i>{topic}</i>...", parse_mode="HTML")
+        try:
+            post_text = await assistant.generate_channel_post(topic)
+            post_id = uuid.uuid4().hex[:8]
+            assistant.channel_store.add_pending_post(post_id, topic, post_text)
+
+            kb = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(text="✅ Kanalga chiqarish", callback_data=f"post:pub:{post_id}"),
+                        InlineKeyboardButton(text="🔄 Qayta yozish", callback_data=f"post:regen:{post_id}"),
+                    ],
+                    [
+                        InlineKeyboardButton(text="❌ Bekor qilish", callback_data=f"post:del:{post_id}"),
+                    ],
+                ]
+            )
+            await wait_msg.delete()
+            await message.answer(
+                f"📝 <b>Post loyihasi (Preview):</b>\n\n{post_text}",
+                reply_markup=kb,
+                parse_mode="HTML",
+            )
+        except Exception as e:
+            logger.error(f"Failed to preview post: {e}")
+            await wait_msg.edit_text(f"❌ Post tayyorlashda xatolik: {e}")
+
+    # 5. Callback query handler for post actions
+    @router.callback_query(F.data.startswith("post:"))
+    async def handle_post_callbacks(callback: CallbackQuery, bot: Any) -> None:
+        if not callback.from_user or callback.from_user.id != owner_id:
+            await callback.answer("Ruxsat berilmagan.", show_alert=True)
+            return
+
+        data = callback.data or ""
+        parts = data.split(":")
+        if len(parts) < 3:
+            return
+
+        action, post_id = parts[1], parts[2]
+        pending = assistant.channel_store.get_pending_post(post_id)
+        if not pending and action != "del":
+            await callback.answer("Post muddati o'tgan yoki topilmadi.", show_alert=True)
+            return
+
+        if action == "pub":
+            chan = assistant.channel_store.channel_id
+            if not chan:
+                await callback.answer("⚠️ Kanal ulanmagan! Avval /setchannel orqali ulang.", show_alert=True)
+                return
+            post_text = pending["text"]
+            try:
+                await bot.send_message(chat_id=chan, text=post_text, parse_mode="HTML")
+            except Exception:
+                await bot.send_message(chat_id=chan, text=post_text)
+
+            assistant.channel_store.remove_pending_post(post_id)
+            if callback.message:
+                try:
+                    await callback.message.edit_text(
+                        f"✅ <b>Post muvaffaqiyatli kanalga chiqarildi!</b>\n\n{post_text}",
+                        parse_mode="HTML",
+                    )
+                except Exception:
+                    pass
+            await callback.answer("Kanalga chiqarildi!")
+
+        elif action == "regen":
+            topic = pending["topic"]
+            await callback.answer("Qayta yozilmoqda...")
+            try:
+                new_text = await assistant.generate_channel_post(topic)
+                assistant.channel_store.add_pending_post(post_id, topic, new_text)
+                kb = InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [
+                            InlineKeyboardButton(text="✅ Kanalga chiqarish", callback_data=f"post:pub:{post_id}"),
+                            InlineKeyboardButton(text="🔄 Qayta yozish", callback_data=f"post:regen:{post_id}"),
+                        ],
+                        [
+                            InlineKeyboardButton(text="❌ Bekor qilish", callback_data=f"post:del:{post_id}"),
+                        ],
+                    ]
+                )
+                if callback.message:
+                    await callback.message.edit_text(
+                        f"📝 <b>Yangi post loyihasi (Qayta yozilgan):</b>\n\n{new_text}",
+                        reply_markup=kb,
+                        parse_mode="HTML",
+                    )
+            except Exception as e:
+                await callback.answer(f"Xatolik: {e}", show_alert=True)
+
+        elif action == "del":
+            assistant.channel_store.remove_pending_post(post_id)
+            if callback.message:
+                try:
+                    await callback.message.edit_text("❌ Post bekor qilindi.")
+                except Exception:
+                    pass
+            await callback.answer("Bekor qilindi.")
+
+    # 6. Channel Discussion Group Comment Replies
+    @router.message(F.chat.type.in_({"group", "supergroup"}), F.from_user, ~F.from_user.is_bot)
+    async def handle_discussion_comment(message: Message) -> None:
+        if not assistant.channel_store.reply_comments:
+            return
+        if not (message.message_thread_id or message.reply_to_message):
+            return
+        if message.from_user and message.from_user.id == owner_id:
+            return
+
+        post_context = ""
+        if message.reply_to_message:
+            post_context = message.reply_to_message.text or message.reply_to_message.caption or ""
+
+        comment_text = message.text or message.caption or ""
+        if not comment_text.strip():
+            return
+
+        user_name = (message.from_user.first_name if message.from_user else "") or "Foydalanuvchi"
+        try:
+            reply = await assistant.generate_comment_reply(post_context, comment_text, user_name)
+            if reply:
+                await message.reply(reply)
+        except Exception as e:
+            logger.warning(f"Error replying to channel comment: {e}")
+
+    # 7. Direct /start from Non-Owner
     @router.message(F.chat.type == "private", F.from_user.id != owner_id, Command("start"))
     async def cmd_stranger_start(message: Message) -> None:
         await message.answer(
@@ -56,7 +333,7 @@ def build_router(assistant: Assistant) -> Router:
             "Bu yerda suhbatlashib bo'lmaydi. Iltimos, egasiga to'g'ridan-to'g'ri shaxsiy profiliga yozing."
         )
 
-    # 5. Other messages from non-owners: silently ignore
+    # 8. Other messages from non-owners: silently ignore
     @router.message(F.chat.type == "private", F.from_user.id != owner_id)
     async def ignore_stranger(message: Message) -> None:
         pass

@@ -158,3 +158,93 @@ class RuntimeState:
     def limit_until(self, value: float) -> None:
         self._limit_until = value
         self._save()
+
+
+class ChannelStore:
+    """Persists channel settings and pending post previews."""
+
+    def __init__(self, path: Path):
+        self.file = JsonFile(path)
+        data = self.file.read(default={}) or {}
+        self._channel_id: Optional[str] = data.get("channel_id")
+        self._discussion_id: Optional[str] = data.get("discussion_id")
+        self._leads_channel_id: Optional[str] = data.get("leads_channel_id")
+        self._notify_leads: bool = data.get("notify_leads", True)
+        self._reply_comments: bool = data.get("reply_comments", True)
+        self._pending_posts: dict[str, dict[str, Any]] = data.get("pending_posts", {})
+
+    def _save(self) -> None:
+        self.file.write({
+            "channel_id": self._channel_id,
+            "discussion_id": self._discussion_id,
+            "leads_channel_id": self._leads_channel_id,
+            "notify_leads": self._notify_leads,
+            "reply_comments": self._reply_comments,
+            "pending_posts": self._pending_posts,
+        })
+
+    @property
+    def channel_id(self) -> Optional[str]:
+        return self._channel_id
+
+    @channel_id.setter
+    def channel_id(self, val: Optional[str]) -> None:
+        self._channel_id = str(val).strip() if val else None
+        self._save()
+
+    def set_channel(self, val: Optional[str]) -> None:
+        self.channel_id = val
+
+    @property
+    def discussion_id(self) -> Optional[str]:
+        return self._discussion_id
+
+    @discussion_id.setter
+    def discussion_id(self, val: Optional[str]) -> None:
+        self._discussion_id = str(val).strip() if val else None
+        self._save()
+
+    @property
+    def leads_channel_id(self) -> Optional[str]:
+        return self._leads_channel_id or self._channel_id
+
+    @leads_channel_id.setter
+    def leads_channel_id(self, val: Optional[str]) -> None:
+        self._leads_channel_id = str(val).strip() if val else None
+        self._save()
+
+    @property
+    def notify_leads(self) -> bool:
+        return self._notify_leads
+
+    @notify_leads.setter
+    def notify_leads(self, val: bool) -> None:
+        self._notify_leads = bool(val)
+        self._save()
+
+    @property
+    def reply_comments(self) -> bool:
+        return self._reply_comments
+
+    @reply_comments.setter
+    def reply_comments(self, val: bool) -> None:
+        self._reply_comments = bool(val)
+        self._save()
+
+    def add_pending_post(self, post_id: str, topic: str, text: str) -> None:
+        self._pending_posts[post_id] = {
+            "topic": topic,
+            "text": text,
+        }
+        if len(self._pending_posts) > 20:
+            first = next(iter(self._pending_posts))
+            del self._pending_posts[first]
+        self._save()
+
+    def get_pending_post(self, post_id: str) -> Optional[dict[str, Any]]:
+        return self._pending_posts.get(post_id)
+
+    def remove_pending_post(self, post_id: str) -> None:
+        if post_id in self._pending_posts:
+            del self._pending_posts[post_id]
+            self._save()
