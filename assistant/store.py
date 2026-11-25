@@ -169,7 +169,7 @@ class ChannelStore:
         self._channel_id: Optional[str] = data.get("channel_id")
         self._discussion_id: Optional[str] = data.get("discussion_id")
         self._leads_channel_id: Optional[str] = data.get("leads_channel_id")
-        self._notify_leads: bool = data.get("notify_leads", True)
+        self._notify_leads: bool = data.get("notify_leads", False)
         self._reply_comments: bool = data.get("reply_comments", True)
         self._pending_posts: dict[str, dict[str, Any]] = data.get("pending_posts", {})
 
@@ -206,7 +206,7 @@ class ChannelStore:
 
     @property
     def leads_channel_id(self) -> Optional[str]:
-        return self._leads_channel_id or self._channel_id
+        return self._leads_channel_id
 
     @leads_channel_id.setter
     def leads_channel_id(self, val: Optional[str]) -> None:

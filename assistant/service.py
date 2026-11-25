@@ -204,9 +204,16 @@ class Assistant:
             logger.warning(f"Failed to notify owner: {e}")
 
     async def _notify_lead(self, bot: Any, preview: Preview, from_user: Any) -> None:
-        """Send CRM lead card to channel if enabled."""
-        if not self.channel_store.notify_leads or not self.channel_store.leads_channel_id:
+        """Send CRM lead card to private CRM channel or owner if enabled."""
+        if not self.channel_store.notify_leads:
             return
+
+        # Never send lead cards to the public channel!
+        target_chat = self.channel_store.leads_channel_id
+        if not target_chat:
+            target_chat = str(self.settings.owner_id)
+        elif self.channel_store.channel_id and str(target_chat).strip() == str(self.channel_store.channel_id).strip():
+            target_chat = str(self.settings.owner_id)
 
         now_str = datetime.fromtimestamp(self.clock()).strftime("%Y-%m-%d %H:%M:%S")
         user_mention = preview.chat_name
@@ -219,7 +226,7 @@ class Assistant:
                 user_mention = f"{fname} (ID: <code>{uid}</code>)" if uid else fname
 
         lead_text = (
-            f"🔔 <b>Yangi mijoz murojaati!</b>\n\n"
+            f"🔔 <b>Yangi mijoz murojaati (CRM)!</b>\n\n"
             f"👤 <b>Mijoz:</b> {user_mention}\n"
             f"💬 <b>Xabar:</b> {preview.incoming}\n"
             f"🤖 <b>Bot javobi:</b> {preview.reply}\n"
@@ -227,12 +234,12 @@ class Assistant:
         )
         try:
             await bot.send_message(
-                chat_id=self.channel_store.leads_channel_id,
+                chat_id=target_chat,
                 text=lead_text,
                 parse_mode="HTML",
             )
         except Exception as e:
-            logger.warning(f"Failed to forward lead to channel: {e}")
+            logger.warning(f"Failed to forward lead to chat {target_chat}: {e}")
 
     def read_channel_rules(self) -> str:
         rules_path = getattr(self.settings, "channel_rules_path", None)

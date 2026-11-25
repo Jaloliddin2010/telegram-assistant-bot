@@ -22,12 +22,12 @@ def test_channel_store(tmp_path: Path):
     path = tmp_path / "channel.json"
     store = ChannelStore(path)
     assert store.channel_id is None
-    assert store.notify_leads is True
+    assert store.notify_leads is False
     assert store.reply_comments is True
 
     store.set_channel("-100123456789")
     assert store.channel_id == "-100123456789"
-    assert store.leads_channel_id == "-100123456789"
+    assert store.leads_channel_id is None
 
     store.add_pending_post("post1", "AI News", "Post content")
     pending = store.get_pending_post("post1")
@@ -90,10 +90,11 @@ async def test_lead_notification_to_channel(tmp_path: Path):
     from_user.username = "ali_client"
     from_user.id = 888
 
+    assistant.channel_store.notify_leads = True
     await assistant._notify_lead(bot, preview, from_user)
     bot.send_message.assert_called_once()
     call_kwargs = bot.send_message.call_args.kwargs
-    assert call_kwargs["chat_id"] == "-1009999999"
+    assert call_kwargs["chat_id"] == "5405236345"
     assert "@ali_client" in call_kwargs["text"]
     assert "Salom, bot kerak" in call_kwargs["text"]
     assert "Va alaykum assalom!" in call_kwargs["text"]
