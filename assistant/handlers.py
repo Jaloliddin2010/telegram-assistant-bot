@@ -18,7 +18,7 @@ from assistant.service import Assistant
 
 logger = logging.getLogger("assistant")
 
-ALLOWED_UPDATES = ["message", "business_connection", "business_message", "callback_query"]
+ALLOWED_UPDATES = ["message", "business_connection", "business_message", "callback_query", "channel_post"]
 
 
 def parse_target_chat(chan: Any) -> int | str:
@@ -178,6 +178,21 @@ def build_router(assistant: Assistant) -> Router:
             f"Endi bot bilan shaxsiy chatda <code>/post &lt;mavzu&gt;</code> deb yozsangiz, postlar to'g'ridan-to'g'ri shu yerga chiqadi!",
             parse_mode="HTML",
         )
+
+    # 4.3 Direct /setchannel inside a channel
+    @router.channel_post(Command("setchannel"))
+    async def cmd_set_channel_in_channel(message: Message) -> None:
+        assistant.channel_store.channel_id = str(message.chat.id)
+        title = message.chat.title or "Kanal"
+        try:
+            await message.reply(
+                f"✅ <b>Ushbu kanal muvaffaqiyatli ulandi!</b>\n\n"
+                f"📢 <b>Nomi:</b> {title}\n"
+                f"🆔 <b>ID:</b> <code>{message.chat.id}</code>",
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
 
     @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("setleads"))
     async def cmd_set_leads(message: Message) -> None:
