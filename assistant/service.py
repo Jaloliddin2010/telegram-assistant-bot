@@ -37,6 +37,7 @@ from assistant.store import (
     ChannelStore,
     HistoryStore,
     RuntimeState,
+    ScheduleStore,
     SeenMessages,
     ensure_private_dir,
 )
@@ -157,6 +158,7 @@ class Assistant:
         self.state = RuntimeState(data_dir / "state.json")
         self.previews_path = data_dir / "previews.jsonl"
         self.channel_store = ChannelStore(data_dir / "channel.json")
+        self.schedule_store = ScheduleStore(data_dir / "content_schedule.json")
         if self.settings.channel_id and not self.channel_store.channel_id:
             self.channel_store.channel_id = self.settings.channel_id
         if self.settings.discussion_chat_id and not self.channel_store.discussion_id:

@@ -24,7 +24,11 @@ from assistant.gemini_client import (
     GeminiError,
     make_gemini_client,
 )
-from assistant.handlers import ALLOWED_UPDATES, build_router
+from assistant.handlers import (
+    ALLOWED_UPDATES,
+    build_router,
+    run_content_scheduler,
+)
 from assistant.language import detect_language
 from assistant.prompts import build_system_prompt, build_user_prompt
 from assistant.service import build_assistant, read_profile
@@ -139,9 +143,11 @@ async def run_bot(settings: Settings) -> int:
             f"Please update it with your personal information."
         )
 
+    scheduler_task = asyncio.create_task(run_content_scheduler(bot, assistant, settings.owner_id))
     try:
         await dp.start_polling(bot, allowed_updates=ALLOWED_UPDATES)
     finally:
+        scheduler_task.cancel()
         await bot.session.close()
 
     return 0

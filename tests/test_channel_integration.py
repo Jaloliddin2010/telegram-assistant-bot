@@ -160,3 +160,33 @@ async def test_send_to_channel_fallback():
     res = await send_to_channel(bot, "-100123456789", "Post text with <b>unclosed tag")
     assert bot.send_message.call_count == 2
     assert res == "success"
+
+
+def test_schedule_store_operations(tmp_path: Path):
+    from assistant.store import ScheduleStore
+    sched_file = tmp_path / "schedule.json"
+    store = ScheduleStore(sched_file)
+
+    items = store.get_all()
+    assert len(items) == 15
+    assert items[0]["id"] == 1
+    assert "27-noyabr" in items[0]["date_str"]
+
+    nxt = store.get_next_pending()
+    assert nxt is not None
+    assert nxt["id"] == 1
+
+    store.mark_published(1)
+    nxt2 = store.get_next_pending()
+    assert nxt2 is not None
+    assert nxt2["id"] == 2
+
+    store.mark_notified(2)
+    item2 = store.get_by_id(2)
+    assert item2["notified"] is True
+
+    store.reset_schedule()
+    nxt_reset = store.get_next_pending()
+    assert nxt_reset["id"] == 1
+    assert nxt_reset["published"] is False
+

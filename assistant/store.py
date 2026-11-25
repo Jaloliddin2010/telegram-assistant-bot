@@ -257,3 +257,251 @@ class ChannelStore:
         if post_id in self._pending_posts:
             del self._pending_posts[post_id]
             self._save()
+
+
+DEFAULT_1_MONTH_SCHEDULE: list[dict[str, Any]] = [
+    {
+        "id": 1,
+        "date_str": "27-noyabr, 23:00",
+        "day": 27,
+        "month": 11,
+        "hour": 23,
+        "minute": 0,
+        "category": "#ai_engineering",
+        "topic": "Hozirgi AI modellari (LLM) qanday ishlaydi: prompt, kontekst oynasi va real cheklovlari.",
+        "tags": ["#ai_engineering", "#python"],
+        "published": False,
+        "notified": False,
+    },
+    {
+        "id": 2,
+        "date_str": "29-noyabr, 23:00",
+        "day": 29,
+        "month": 11,
+        "hour": 23,
+        "minute": 0,
+        "category": "#backend_notes #build_in_public",
+        "topic": "Localhost dan Productionga chiqishda eng ko‘p uchraydigan 3 ta xato va ularning oldini olish.",
+        "tags": ["#backend_notes", "#build_in_public", "#python"],
+        "published": False,
+        "notified": False,
+    },
+    {
+        "id": 3,
+        "date_str": "1-dekabr, 23:00",
+        "day": 1,
+        "month": 12,
+        "hour": 23,
+        "minute": 0,
+        "category": "#ai_engineering",
+        "topic": "RAG nima va nima uchun biznes hujjatlarida AI \"to‘qib chiqarish\" (hallucination)ni kamaytiradi?",
+        "tags": ["#ai_engineering", "#python"],
+        "published": False,
+        "notified": False,
+    },
+    {
+        "id": 4,
+        "date_str": "3-dekabr, 23:00",
+        "day": 3,
+        "month": 12,
+        "hour": 23,
+        "minute": 0,
+        "category": "#pc_fix #backend_notes",
+        "topic": "Kompyuter va ish muhitida band port yoki osilgan Python jarayonini 10 soniyada to‘xtatish.",
+        "tags": ["#pc_fix", "#backend_notes", "#python"],
+        "published": False,
+        "notified": False,
+    },
+    {
+        "id": 5,
+        "date_str": "5-dekabr, 23:00",
+        "day": 5,
+        "month": 12,
+        "hour": 23,
+        "minute": 0,
+        "category": "#ai_engineering",
+        "topic": "Hozirgi AI trendlari: oddiy chatbot bilan haqiqiy AI Agent o‘rtasidagi amaliy farq.",
+        "tags": ["#ai_engineering", "#build_in_public"],
+        "published": False,
+        "notified": False,
+    },
+    {
+        "id": 6,
+        "date_str": "7-dekabr, 23:00",
+        "day": 7,
+        "month": 12,
+        "hour": 23,
+        "minute": 0,
+        "category": "#build_in_public",
+        "topic": "Nega ko‘p loyihalar g‘oyada qolib ketadi? Real foydalanuvchiga mahsulot topshirish tajribasi.",
+        "tags": ["#build_in_public", "#backend_notes"],
+        "published": False,
+        "notified": False,
+    },
+    {
+        "id": 7,
+        "date_str": "9-dekabr, 23:00",
+        "day": 9,
+        "month": 12,
+        "hour": 23,
+        "minute": 0,
+        "category": "#ai_engineering",
+        "topic": "RAG tizimida javob aniqligini oshirish: hujjatlarni bo‘lish (chunking) va qidiruv mantiqi.",
+        "tags": ["#ai_engineering", "#python"],
+        "published": False,
+        "notified": False,
+    },
+    {
+        "id": 8,
+        "date_str": "11-dekabr, 23:00",
+        "day": 11,
+        "month": 12,
+        "hour": 23,
+        "minute": 0,
+        "category": "#backend_notes",
+        "topic": "SQLite ma’lumotlar bazasini tartibli yuritish: zaxira nusxa (backup) va xavfsiz o‘zgarishlar.",
+        "tags": ["#backend_notes", "#python"],
+        "published": False,
+        "notified": False,
+    },
+    {
+        "id": 9,
+        "date_str": "13-dekabr, 23:00",
+        "day": 13,
+        "month": 12,
+        "hour": 23,
+        "minute": 0,
+        "category": "#ai_engineering",
+        "topic": "Hozirgi kundagi AI vositalaridan (LLM API, kodlash va avtomatlashtirish) muhandis qanday foydalanadi?",
+        "tags": ["#ai_engineering", "#tech_news"],
+        "published": False,
+        "notified": False,
+    },
+    {
+        "id": 10,
+        "date_str": "15-dekabr, 23:00",
+        "day": 15,
+        "month": 12,
+        "hour": 23,
+        "minute": 0,
+        "category": "#ai_engineering",
+        "topic": "AI Agent qachon foydali, qachon esa oddiy if/else yoki Python skript aniqroq?",
+        "tags": ["#ai_engineering", "#backend_notes"],
+        "published": False,
+        "notified": False,
+    },
+    {
+        "id": 11,
+        "date_str": "17-dekabr, 23:00",
+        "day": 17,
+        "month": 12,
+        "hour": 23,
+        "minute": 0,
+        "category": "#backend_notes",
+        "topic": "BOT_TOKEN, ADMIN_ID va API kalitlarni kodga yozmasdan muhit o‘zgaruvchilari (env) bilan boshqarish.",
+        "tags": ["#backend_notes", "#python", "#pc_fix"],
+        "published": False,
+        "notified": False,
+    },
+    {
+        "id": 12,
+        "date_str": "19-dekabr, 23:00",
+        "day": 19,
+        "month": 12,
+        "hour": 23,
+        "minute": 0,
+        "category": "#ai_engineering",
+        "topic": "Biznes uchun AI tizimda \"bilmayman\" deyish va murakkab savolni operatorga uzatish mantiqi.",
+        "tags": ["#ai_engineering", "#case_study"],
+        "published": False,
+        "notified": False,
+    },
+    {
+        "id": 13,
+        "date_str": "21-dekabr, 23:00",
+        "day": 21,
+        "month": 12,
+        "hour": 23,
+        "minute": 0,
+        "category": "#build_in_public",
+        "topic": "Loglarni o‘qish odati: xatoni taxmin qilish o‘rniga serverdagi aniq sababni topish.",
+        "tags": ["#build_in_public", "#pc_fix", "#backend_notes"],
+        "published": False,
+        "notified": False,
+    },
+    {
+        "id": 14,
+        "date_str": "23-dekabr, 23:00",
+        "day": 23,
+        "month": 12,
+        "hour": 23,
+        "minute": 0,
+        "category": "#ai_engineering",
+        "topic": "Hozirgi AI modellarida kontekst, tezlik va tannarx (token / narx) muvozanatini ushlash.",
+        "tags": ["#ai_engineering", "#tech_news"],
+        "published": False,
+        "notified": False,
+    },
+    {
+        "id": 15,
+        "date_str": "25-dekabr, 23:00",
+        "day": 25,
+        "month": 12,
+        "hour": 23,
+        "minute": 0,
+        "category": "#ai_engineering #backend_notes",
+        "topic": "24/7 ishlaydigan AI va bot tizimlarida xavfsizlik, nazorat va barqarorlik qoidalari.",
+        "tags": ["#ai_engineering", "#backend_notes", "#python"],
+        "published": False,
+        "notified": False,
+    },
+]
+
+
+class ScheduleStore:
+    """Manages the 1-month content plan schedule and publication status."""
+
+    def __init__(self, path: Path):
+        self.file = JsonFile(path)
+        loaded = self.file.read(default=None)
+        if loaded is None or not isinstance(loaded, list) or len(loaded) == 0:
+            self._items: list[dict[str, Any]] = [dict(item) for item in DEFAULT_1_MONTH_SCHEDULE]
+            self._save()
+        else:
+            self._items = loaded
+
+    def _save(self) -> None:
+        self.file.write(self._items)
+
+    def get_all(self) -> list[dict[str, Any]]:
+        return list(self._items)
+
+    def get_by_id(self, post_id: int) -> Optional[dict[str, Any]]:
+        for item in self._items:
+            if item.get("id") == post_id:
+                return item
+        return None
+
+    def get_next_pending(self) -> Optional[dict[str, Any]]:
+        for item in self._items:
+            if not item.get("published", False):
+                return item
+        return None
+
+    def mark_published(self, post_id: int) -> None:
+        for item in self._items:
+            if item.get("id") == post_id:
+                item["published"] = True
+                self._save()
+                return
+
+    def mark_notified(self, post_id: int) -> None:
+        for item in self._items:
+            if item.get("id") == post_id:
+                item["notified"] = True
+                self._save()
+                return
+
+    def reset_schedule(self) -> None:
+        self._items = [dict(item) for item in DEFAULT_1_MONTH_SCHEDULE]
+        self._save()
