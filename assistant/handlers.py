@@ -21,6 +21,26 @@ logger = logging.getLogger("assistant")
 ALLOWED_UPDATES = ["message", "business_connection", "business_message", "callback_query"]
 
 
+def parse_target_chat(chan: Any) -> int | str:
+    """Parse channel identifier into integer if numeric, otherwise return string."""
+    s = str(chan).strip()
+    if s.startswith("-100") and s[1:].isdigit():
+        return int(s)
+    if s.lstrip("-").isdigit():
+        return int(s)
+    return s
+
+
+async def send_to_channel(bot: Any, chan: Any, text: str) -> Any:
+    """Send message to channel with HTML and plain text fallback."""
+    target = parse_target_chat(chan)
+    try:
+        return await bot.send_message(chat_id=target, text=text, parse_mode="HTML")
+    except Exception as e_html:
+        logger.warning(f"HTML parse mode failed for channel post ({e_html}), retrying plain text...")
+        return await bot.send_message(chat_id=target, text=text)
+
+
 def build_router(assistant: Assistant) -> Router:
     router = Router()
     owner_id = assistant.settings.owner_id
@@ -91,7 +111,8 @@ def build_router(assistant: Assistant) -> Router:
 
         target_channel = args[1].strip()
         try:
-            chat = await bot.get_chat(target_channel)
+            target = parse_target_chat(target_channel)
+            chat = await bot.get_chat(target)
             assistant.channel_store.channel_id = str(chat.id)
             title = getattr(chat, "title", target_channel)
             username = f"@{chat.username}" if getattr(chat, "username", None) else f"ID: {chat.id}"
@@ -99,16 +120,51 @@ def build_router(assistant: Assistant) -> Router:
                 f"✅ <b>Kanal muvaffaqiyatli ulandi!</b>\n\n"
                 f"📢 <b>Nomi:</b> {title}\n"
                 f"🔗 <b>Manzil:</b> {username}\n\n"
-                f"Endi <code>/post &lt;mavzu&gt;</code> orqali to'g'ridan-to'g'ri post chiqarishingiz mumkin!",
+                f"Endi <code>/post &lt;mavzu&gt;</code> yoki <code>/preview_post &lt;mavzu&gt;</code> orqali post chiqarishingiz mumkin!",
                 parse_mode="HTML",
             )
         except Exception as e:
             assistant.channel_store.channel_id = target_channel
             await message.answer(
                 f"⚠️ Kanal saqlandi (<code>{target_channel}</code>), lekin tekshirishda xatolik bo'ldi: {e}\n\n"
-                f"Iltimos, botni kanalingizga <b>Admin</b> qilib qo'shganingizga va <b>Post Messages</b> ruxsatini berganingizga ishonch hosil qiling.",
+                f"Iltimos, botni kanalingizga <b>Admin</b> qilib qo'shganingizga va <b>Post Messages</b> ruxsatini berganingizga ishonch hosil qiling.\n"
+                f"<i>Maslahat: Kanalingizdan bitta xabarni to'g'ridan-to'g'ri botga forward (uzatish) qilsangiz ham kanal avtomatik ulanadi!</i>",
                 parse_mode="HTML",
             )
+
+    # 4.1 Forwarded message from channel to connect automatically
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, F.forward_from_chat | F.forward_origin)
+    async def handle_forwarded_channel_message(message: Message) -> None:
+        chat_info = None
+        if message.forward_from_chat and getattr(message.forward_from_chat, "type", "") == "channel":
+            chat_info = (
+                message.forward_from_chat.id,
+                getattr(message.forward_from_chat, "title", "Kanal"),
+                getattr(message.forward_from_chat, "username", None),
+            )
+        elif getattr(message, "forward_origin", None) and getattr(message.forward_origin, "type", "") == "channel":
+            origin_chat = getattr(message.forward_origin, "chat", None)
+            if origin_chat:
+                chat_info = (
+                    origin_chat.id,
+                    getattr(origin_chat, "title", "Kanal"),
+                    getattr(origin_chat, "username", None),
+                )
+
+        if not chat_info:
+            return
+
+        chat_id, title, username = chat_info
+        assistant.channel_store.channel_id = str(chat_id)
+        uname_str = f"@{username}" if username else f"ID: <code>{chat_id}</code>"
+        await message.answer(
+            f"✅ <b>Forward orqali kanal aniqlandi va ulandi!</b>\n\n"
+            f"📢 <b>Nomi:</b> {title}\n"
+            f"🔗 <b>Manzil:</b> {uname_str}\n\n"
+            f"Endi <code>/post &lt;mavzu&gt;</code> orqali post chiqarishingiz mumkin!\n"
+            f"<i>Eslatma: Bot kanalda Admin va 'Post Messages' (Xabarlarni chop etish) huquqiga ega bo'lishi kerak.</i>",
+            parse_mode="HTML",
+        )
 
     @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("setleads"))
     async def cmd_set_leads(message: Message) -> None:
@@ -172,17 +228,26 @@ def build_router(assistant: Assistant) -> Router:
         try:
             post_text = await assistant.generate_channel_post(topic)
             try:
-                await bot.send_message(chat_id=chan, text=post_text, parse_mode="HTML")
-            except Exception:
-                await bot.send_message(chat_id=chan, text=post_text)
-
-            await wait_msg.edit_text(
-                f"✅ <b>Post muvaffaqiyatli kanalga chiqarildi!</b>\n\n{post_text}",
-                parse_mode="HTML",
-            )
+                await send_to_channel(bot, chan, post_text)
+                await wait_msg.edit_text(
+                    f"✅ <b>Post muvaffaqiyatli kanalga chiqarildi!</b>\n\n{post_text}",
+                    parse_mode="HTML",
+                )
+            except Exception as e_send:
+                err_text = str(e_send)
+                if "chat not found" in err_text.lower():
+                    hint = "Kanal topilmadi. Bot kanalda Admin ekanligini va kanal username/ID to'g'riligini tekshiring."
+                elif "rights to post" in err_text.lower() or "not enough rights" in err_text.lower():
+                    hint = "Botda kanalga xabar chiqarish huquqi (Post Messages) yo'q. Kanal sozlamalaridan bot ruxsatlarini yoqing."
+                else:
+                    hint = f"Telegram xatoligi: {err_text}"
+                await wait_msg.edit_text(
+                    f"❌ <b>Post tayyorlandi, lekin kanalga yuborilmadi!</b>\n\nSabab: {hint}\n\n<i>Tayyorlangan post:</i>\n{post_text}",
+                    parse_mode="HTML",
+                )
         except Exception as e:
             logger.error(f"Failed to post to channel: {e}")
-            await wait_msg.edit_text(f"❌ Post tayyorlash yoki yuborishda xatolik: {e}")
+            await wait_msg.edit_text(f"❌ Post tayyorlashda xatolik: {e}")
 
     @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("preview_post"))
     async def cmd_preview_post(message: Message) -> None:
@@ -248,20 +313,26 @@ def build_router(assistant: Assistant) -> Router:
                 return
             post_text = pending["text"]
             try:
-                await bot.send_message(chat_id=chan, text=post_text, parse_mode="HTML")
-            except Exception:
-                await bot.send_message(chat_id=chan, text=post_text)
-
-            assistant.channel_store.remove_pending_post(post_id)
-            if callback.message:
-                try:
-                    await callback.message.edit_text(
-                        f"✅ <b>Post muvaffaqiyatli kanalga chiqarildi!</b>\n\n{post_text}",
-                        parse_mode="HTML",
-                    )
-                except Exception:
-                    pass
-            await callback.answer("Kanalga chiqarildi!")
+                await send_to_channel(bot, chan, post_text)
+                assistant.channel_store.remove_pending_post(post_id)
+                if callback.message:
+                    try:
+                        await callback.message.edit_text(
+                            f"✅ <b>Post muvaffaqiyatli kanalga chiqarildi!</b>\n\n{post_text}",
+                            parse_mode="HTML",
+                        )
+                    except Exception:
+                        pass
+                await callback.answer("✅ Kanalga chiqarildi!")
+            except Exception as e_pub:
+                err_text = str(e_pub)
+                if "chat not found" in err_text.lower():
+                    hint = "Kanal topilmadi. Bot kanalda admin ekanligini tekshiring."
+                elif "rights to post" in err_text.lower() or "not enough rights" in err_text.lower():
+                    hint = "Botda kanalga post chiqarish huquqi (Post Messages) yo'q."
+                else:
+                    hint = f"Xatolik: {err_text[:100]}"
+                await callback.answer(f"❌ {hint}", show_alert=True)
 
         elif action == "regen":
             topic = pending["topic"]

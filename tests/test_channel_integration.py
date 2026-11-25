@@ -136,3 +136,21 @@ async def test_channel_commands_and_posting(tmp_path: Path):
     generator.generate = AsyncMock(return_value="Rahmat, albatta yordam beramiz!")
     comment_reply = await assistant.generate_comment_reply("Post text", "Qoyil!", "Ali")
     assert comment_reply == "Rahmat, albatta yordam beramiz!"
+
+
+def test_parse_target_chat():
+    from assistant.handlers import parse_target_chat
+    assert parse_target_chat("-1001234567890") == -1001234567890
+    assert parse_target_chat("@mychannel") == "@mychannel"
+    assert parse_target_chat("123456") == 123456
+
+
+@pytest.mark.asyncio
+async def test_send_to_channel_fallback():
+    from assistant.handlers import send_to_channel
+    bot = AsyncMock()
+    bot.send_message.side_effect = [Exception("HTML parse error"), "success"]
+
+    res = await send_to_channel(bot, "-100123456789", "Post text with <b>unclosed tag")
+    assert bot.send_message.call_count == 2
+    assert res == "success"
