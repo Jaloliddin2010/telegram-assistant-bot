@@ -46,9 +46,15 @@ def test_channel_store(tmp_path: Path):
 def test_prompts_builders():
     profile = "Jaloliddin, AI Engineer from Qo'shko'pir"
     sys_p, usr_p = build_channel_post_prompt(profile, "Sun'iy intellekt", "2026-11-25 10:00:00")
-    assert "Jaloliddin" in sys_p
+    assert "Jumanazarov" in sys_p
     assert "Sun'iy intellekt" in usr_p
-    assert "ö, ğ, ş, ç" in sys_p
+    assert "Ö ö, Ğ ğ, Ş ş, Ç ç" in sys_p
+
+    from assistant.prompts import build_image_prompt_for_topic
+    img_sys, img_usr = build_image_prompt_for_topic("rules", "FastAPI RAG", "Post text")
+    assert "Imagen 3" in img_sys
+    assert "dark-mode" in img_sys
+    assert "FastAPI RAG" in img_usr
 
     sys_c, usr_c = build_comment_reply_prompt(profile, "Post haqida", "Zo'r post!", "Ali")
     assert "Jaloliddin" in sys_c

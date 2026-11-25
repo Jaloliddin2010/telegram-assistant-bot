@@ -231,10 +231,19 @@ class ChannelStore:
         self._reply_comments = bool(val)
         self._save()
 
-    def add_pending_post(self, post_id: str, topic: str, text: str) -> None:
+    def add_pending_post(
+        self,
+        post_id: str,
+        topic: str,
+        text: str,
+        image_path: Optional[str] = None,
+        image_prompt: Optional[str] = None,
+    ) -> None:
         self._pending_posts[post_id] = {
             "topic": topic,
             "text": text,
+            "image_path": image_path,
+            "image_prompt": image_prompt,
         }
         if len(self._pending_posts) > 20:
             first = next(iter(self._pending_posts))

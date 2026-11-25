@@ -59,6 +59,7 @@ class Settings:
     history_limit: int = 30
     data_dir: Path = field(default_factory=lambda: Path("data"))
     profile_path: Path = field(default_factory=lambda: Path("profile.md"))
+    channel_rules_path: Path = field(default_factory=lambda: Path("channel_rules.md"))
     channel_id: Optional[str] = None
     discussion_chat_id: Optional[str] = None
     from_environment: bool = False
@@ -200,6 +201,9 @@ def load_settings(
     profile_path_raw = raw.get("PROFILE_PATH")
     profile_path = Path(profile_path_raw) if profile_path_raw else base_dir / "profile.md"
 
+    channel_rules_path_raw = raw.get("CHANNEL_RULES_PATH")
+    channel_rules_path = Path(channel_rules_path_raw) if channel_rules_path_raw else base_dir / "channel_rules.md"
+
     channel_id_raw = raw.get("CHANNEL_ID")
     channel_id = str(channel_id_raw).strip() if channel_id_raw else None
 
@@ -219,6 +223,7 @@ def load_settings(
         history_limit=history_limit,
         data_dir=data_dir,
         profile_path=profile_path,
+        channel_rules_path=channel_rules_path,
         channel_id=channel_id,
         discussion_chat_id=discussion_chat_id,
         from_environment=from_env,

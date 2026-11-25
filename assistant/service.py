@@ -29,6 +29,7 @@ from assistant.prompts import (
     SKIP_TOKEN,
     build_channel_post_prompt,
     build_comment_reply_prompt,
+    build_image_prompt_for_topic,
     build_system_prompt,
     build_user_prompt,
 )
@@ -231,12 +232,34 @@ class Assistant:
         except Exception as e:
             logger.warning(f"Failed to forward lead to channel: {e}")
 
+    def read_channel_rules(self) -> str:
+        rules_path = getattr(self.settings, "channel_rules_path", None)
+        if rules_path and rules_path.exists():
+            try:
+                return rules_path.read_text(encoding="utf-8")
+            except OSError:
+                pass
+        return read_profile(self.settings.profile_path)
+
     async def generate_channel_post(self, topic: str) -> str:
-        """Generate a Telegram channel post using Gemini in Jaloliddin's style."""
+        """Generate a Telegram channel post using Gemini in Jumanazarov | AI & Engineering style."""
         profile = read_profile(self.settings.profile_path)
+        rules = self.read_channel_rules()
         now_str = datetime.fromtimestamp(self.clock()).strftime("%Y-%m-%d %H:%M:%S")
-        sys_p, usr_p = build_channel_post_prompt(profile, topic, now_str)
+        sys_p, usr_p = build_channel_post_prompt(profile, topic, now_str, channel_rules=rules)
         return await self.generator.generate(sys_p, usr_p)
+
+    async def generate_channel_image_prompt(self, topic: str, post_text: str) -> str:
+        """Generate an English Imagen 3 prompt matching the dark-mode poster template."""
+        rules = self.read_channel_rules()
+        sys_p, usr_p = build_image_prompt_for_topic(rules, topic, post_text)
+        return await self.generator.generate(sys_p, usr_p)
+
+    async def generate_channel_poster(self, prompt: str) -> bytes:
+        """Generate the dark-mode poster bytes using Imagen 3."""
+        if hasattr(self.generator, "generate_image"):
+            return await self.generator.generate_image(prompt, aspect_ratio="1:1")
+        raise GeminiError("Generator does not support image generation.")
 
     async def generate_comment_reply(
         self,

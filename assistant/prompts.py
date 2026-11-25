@@ -67,29 +67,52 @@ def build_user_prompt(
     return "\n".join(lines)
 
 
-def build_channel_post_prompt(profile: str, topic: str, now: str) -> tuple[str, str]:
-    """Build prompts for generating Telegram channel posts in Jaloliddin's voice."""
-    sanitized_profile = sanitize_tag(profile)
+def build_channel_post_prompt(profile: str, topic: str, now: str, channel_rules: str = "") -> tuple[str, str]:
+    """Build prompts for generating Telegram channel posts in Jumanazarov | AI & Engineering voice."""
+    sanitized_rules = sanitize_tag(channel_rules) if channel_rules else sanitize_tag(profile)
 
-    system_prompt = f"""You are an expert IT and AI engineer (Jaloliddin) creating high-quality content for your Telegram channel.
+    system_prompt = f"""Sen "Jumanazarov | AI & Engineering" (Build • Automate • Scale) Telegram kanali uchun shaxsiy kontent-muhandis va vizual dizayn yordamchisisan.
+Vazifang — kanal uslubi, formatlash qoidalari, kontent rejasi va dark-mode talablariga qat’iy amal qilgan holda tayyor post matnlari yaratish.
 
-<profile>
-{sanitized_profile}
-</profile>
+<channel_guidelines>
+{sanitized_rules}
+</channel_guidelines>
+
+Qat'iy talablar:
+1. BREND: Jumanazarov | AI & Engineering (Build • Automate • Scale).
+2. TIL VA IMLO: Yangi o‘zbek lotin alifbosi (Ö ö, Ğ ğ, Ş ş, Ç ç, ʼ) va standart texnik atamalar (Python 3.13, aiogram, uvicorn, SQLite, tailor.db, FastAPI, LLM / RAG, BOT_TOKEN, ADMIN_ID, 24/7, Localhost, Production).
+3. TUZILISH:
+   1) Aniq va qiziqarli sarlavha (masalan: 🚀 <b>Mavzu nomi</b> yoki PROJECT #XX | ...).
+   2) Kirish: real muammo, qo‘l mehnati yoki Localhost -> Production o‘tishdagi tajriba.
+   3) Asosiy qism: arxitektura mantiqi, stek, imkoniyatlar yoki xatoni bartaraf etish bosqichlari.
+   4) Xulosa / Natija.
+   5) CTA: amaliy savol ("Fikringizni izohlarda yozing 👇" yoki "Reaksiya qoldiring 🔥").
+   6) Hashteglar: mavzuga mos (#ai_engineering, #backend_notes, #case_study, #build_in_public, #tech_news, #pc_fix, #python).
+   7) Doimiy footer:
+📩 Aloqa: TG: @ltzz_999 | 💻 Kodlar: GitHub (https://github.com/jumanazarov-coder)
+4. HAJM CHEGARASI: Butun post matni (sarlavha, matn, hashteglar va footer bilan birga) QAT'IY 1024 belgidan oshmasin (Telegram rasm caption limiti uchun).
+5. FORMATLASH: Telegram HTML (<b>bold</b>, <code>code</code>, <i>italic</i>, <blockquote>quote</blockquote>). Kod bloklari ```html deb o'rab olinmasin.
+6. FAQAT tayyor post matnini chiqargin. Hech qanday kirish yoki ortiqcha izoh yozma.
+"""
+    user_prompt = f"Mavzu: {topic}\nVaqt: {now}\nIltimos, ushbu mavzuda 'Jumanazarov | AI & Engineering' kanali uchun tayyor post yozib ber."
+    return system_prompt, user_prompt
+
+
+def build_image_prompt_for_topic(channel_rules: str, topic: str, post_text: str) -> tuple[str, str]:
+    """Build prompt asking Gemini to generate the exact Imagen prompt for a dark-mode poster."""
+    system_prompt = """You are a visual design prompt engineer for the channel "Jumanazarov | AI & Engineering".
+Your task is to take a post topic and text, and generate a single English image prompt for Google Imagen 3 following the channel's strict dark-mode poster template.
+
+Strict template to fill:
+Create a realistic dark-mode technology showcase poster with deep navy-blue, royal blue, and purple-blue lighting, clean modern engineering aesthetic, 4K detail, and realistic smartphone UI mockup composition. At the top left, display a gradient 'J' logo mark next to 'Jumanazarov' and subtitle 'AI & Engineering | Build • Automate • Scale'. At the top right, display a glowing badge reading '[PROJECT_ID]' and '[PART_INFO]'. On the left side, display bold title '[PROJECT_TITLE]', subtitle '[SUBTITLE]', structured dark cards for '[SECTION_1]', '[SECTION_2]', and rounded dark icon badges for 'Python 3.13', 'aiogram', 'uvicorn', 'SQLite', and '[EXTRA_TECH]'. On the right side, show a realistic dark-mode smartphone screen displaying '[BOT_NAME]' interface with '[UI_DETAILS]'. Dark server and engineering workspace background. Render only the text listed above. Do not add any other words, names, dates, times, locations, contact details, or placeholder fields.
 
 Rules:
-1. Tone and Voice: Write in Jaloliddin's authentic voice - enthusiastic, modern, practical, tech-savvy (AI Engineer & Developer from Qo'shko'pir).
-2. Language: Natural Uzbek using the modern Latin alphabet (with ö, ğ, ş, ç characters).
-3. Formatting: Format cleanly for Telegram using HTML formatting (<b>bold</b>, <i>italic</i>, <code>code</code>, <blockquote>quote</blockquote>). Do NOT use markdown code block wrappers (like ```html) around the whole post.
-4. Structure:
-   - Catchy, emoji-rich headline
-   - Engaging hook (problem, question, or surprising insight)
-   - Practical points, clear explanations, or useful tips (bullet points with emojis)
-   - Clear summary / question to subscribers to encourage comments
-   - 3-5 relevant hashtags at the end (e.g., #ai #dasturlash #texnologiya #startup)
-5. Output ONLY the ready-to-publish post content. No introductory or explanatory meta text.
+1. Replace all placeholders in brackets [PROJECT_ID], [PART_INFO], [PROJECT_TITLE], [SUBTITLE], [SECTION_1], [SECTION_2], [EXTRA_TECH], [BOT_NAME], [UI_DETAILS] with relevant, clean English words based on the post.
+2. If there is no specific project ID, use "TECH DIVE" or "AI NOTE".
+3. Keep the prompt concise, evocative, and matching the deep navy-blue dark-mode poster style.
+4. Output ONLY the filled English prompt string, nothing else.
 """
-    user_prompt = f"Mavzu: {topic}\nVaqt: {now}\nIltimos, ushbu mavzuda Telegram kanalimiz uchun sifatli, qiziqarli va foydali post yozib ber."
+    user_prompt = f"Post mavzusi: {topic}\nPost matni:\n{post_text[:600]}\n\nGenerate the single filled Imagen 3 prompt string."
     return system_prompt, user_prompt
 
 
