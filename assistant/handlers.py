@@ -132,22 +132,22 @@ def build_router(assistant: Assistant) -> Router:
                 parse_mode="HTML",
             )
 
-    # 4.1 Forwarded message from channel to connect automatically
+    # 4.1 Forwarded message from channel/group to connect automatically
     @router.message(F.chat.type == "private", F.from_user.id == owner_id, F.forward_from_chat | F.forward_origin)
     async def handle_forwarded_channel_message(message: Message) -> None:
         chat_info = None
-        if message.forward_from_chat and getattr(message.forward_from_chat, "type", "") == "channel":
+        if message.forward_from_chat and getattr(message.forward_from_chat, "type", "") in ("channel", "supergroup", "group"):
             chat_info = (
                 message.forward_from_chat.id,
-                getattr(message.forward_from_chat, "title", "Kanal"),
+                getattr(message.forward_from_chat, "title", "Kanal/Guruh"),
                 getattr(message.forward_from_chat, "username", None),
             )
-        elif getattr(message, "forward_origin", None) and getattr(message.forward_origin, "type", "") == "channel":
+        elif getattr(message, "forward_origin", None) and getattr(message.forward_origin, "type", "") in ("channel", "supergroup", "group", "chat"):
             origin_chat = getattr(message.forward_origin, "chat", None)
             if origin_chat:
                 chat_info = (
                     origin_chat.id,
-                    getattr(origin_chat, "title", "Kanal"),
+                    getattr(origin_chat, "title", "Kanal/Guruh"),
                     getattr(origin_chat, "username", None),
                 )
 
@@ -158,11 +158,24 @@ def build_router(assistant: Assistant) -> Router:
         assistant.channel_store.channel_id = str(chat_id)
         uname_str = f"@{username}" if username else f"ID: <code>{chat_id}</code>"
         await message.answer(
-            f"✅ <b>Forward orqali kanal aniqlandi va ulandi!</b>\n\n"
+            f"✅ <b>Forward orqali kanal/guruh aniqlandi va ulandi!</b>\n\n"
             f"📢 <b>Nomi:</b> {title}\n"
             f"🔗 <b>Manzil:</b> {uname_str}\n\n"
             f"Endi <code>/post &lt;mavzu&gt;</code> orqali post chiqarishingiz mumkin!\n"
-            f"<i>Eslatma: Bot kanalda Admin va 'Post Messages' (Xabarlarni chop etish) huquqiga ega bo'lishi kerak.</i>",
+            f"<i>Eslatma: Bot ushbu chatda Admin va 'Post Messages' (Xabarlarni chop etish) huquqiga ega bo'lishi kerak.</i>",
+            parse_mode="HTML",
+        )
+
+    # 4.2 Direct /setchannel inside the group/channel itself
+    @router.message(F.chat.type.in_({"group", "supergroup"}), F.from_user.id == owner_id, Command("setchannel"))
+    async def cmd_set_channel_in_group(message: Message) -> None:
+        assistant.channel_store.channel_id = str(message.chat.id)
+        title = message.chat.title or "Guruh/Kanal"
+        await message.reply(
+            f"✅ <b>Ushbu guruh/kanal muvaffaqiyatli ulandi!</b>\n\n"
+            f"📢 <b>Nomi:</b> {title}\n"
+            f"🆔 <b>ID:</b> <code>{message.chat.id}</code>\n\n"
+            f"Endi bot bilan shaxsiy chatda <code>/post &lt;mavzu&gt;</code> deb yozsangiz, postlar to'g'ridan-to'g'ri shu yerga chiqadi!",
             parse_mode="HTML",
         )
 
