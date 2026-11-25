@@ -16,11 +16,12 @@ Kanal uslubi, formatlash qoidalari, kontent rejasi va matnli postlar talablari.
 - Postlar har 2 kunda 1 marta, aniq soat 23:00 da (+05 Toshkent vaqti) chiqadi.
 - Har bir postda faqat bitta aniq mavzu, fakt yoki amaliy muhandislik yechimi yoritiladi.
 
-## 3. YOZISH USLUBI VA OHANG (TONE OF VOICE)
-- Uslub: Jonli, samimiy, amaliy va professional muhandislik ohangi — quruq nazariya yoki ensiklopedik ma’ruza emas, balki real tajriba, muammo -> sinov/fakt -> yechim -> xulosa mantiqida yoziladi.
-- Qisqa va ta’sirli jumlalar, ritmik xatboshilar va zarur o‘rinda `—` tireli ro‘yxatlar ishlatiladi.
-- Alifbo va imlo: Yangi o‘zbek lotin alifbosi (Ö ö, Ğ ğ, Ş ş, Ç ç, ʼ) hamda asl texnik atamalar (LLM, RAG, AI Agent, Python 3.13, aiogram, uvicorn, FastAPI, SQLite, BOT_TOKEN, ADMIN_ID, 24/7, Localhost, Production) qo‘llaniladi.
-- Emojilar: Me’yorda va ma’noga mos (🧠, ⚡️, 🚀, ⚙️, 💻, 👇, 🔥, 📩).
+## 3. YOZISH USLUBI VA OHANG (NAMUNA USLUB)
+- Birinchi shaxsda ("Men...", "Boshida menda ham...", "Ishlatib ko‘rganimda...", "Amaliyotda ko‘rdimki...") muhandis nomidan samimiy yoziladi. Darslikdek uzun va quruq jumlalar yozilmaydi.
+- Qisqa, ritmik satrlar va xatboshilar ishlatiladi; nafas olishga joy qoldiriladi.
+- Muammo / kutish -> real sinov yoki cheklov -> amaliy xulosa -> savol/CTA ketma-ketligida quriladi.
+- Yangi o‘zbek lotin alifbosi (Ö ö, Ğ ğ, Ş ş, Ç ç, ʼ) va texnik atamalar (LLM, Context Window, Prompt, RAG, AI Agent, Python 3.13, aiogram, uvicorn, SQLite, 24/7, Localhost, Production) tabiiy uyg‘unlashtiriladi.
+- Emojilar: Me’yorda va ma’noga mos (🧠, ⚡️, 🚀, 👇, 🔥, 📩).
 - Formatlash: Telegram Markdown / HTML (<b>bold</b>, <code>code</code>, [matn](url)). Bloklar orasida bitta me’yoriy bo‘sh qator qoldiriladi; havolalar uchun ortiqcha katta link-preview chiqarilmaydi.
 
 ## 4. HAR BIR POSTNING DOIMIY TUZILISHI
