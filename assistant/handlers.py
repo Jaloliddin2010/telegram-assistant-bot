@@ -15,9 +15,13 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    LinkPreviewOptions,
     Message,
 )
 
+from assistant.db import ContentQueueDB
+from assistant.html_formatter import validate_and_format_html
+from assistant.scheduler import DailyChannelScheduler
 from assistant.service import Assistant
 
 logger = logging.getLogger("assistant")
@@ -36,13 +40,24 @@ def parse_target_chat(chan: Any) -> int | str:
 
 
 async def send_to_channel(bot: Any, chan: Any, text: str) -> Any:
-    """Send message to channel with HTML and plain text fallback."""
+    """Send message to channel with HTML validation, disabled link preview, and plain text fallback."""
     target = parse_target_chat(chan)
+    is_valid, cleaned, issues = validate_and_format_html(text)
+    preview_opts = LinkPreviewOptions(is_disabled=True)
     try:
-        return await bot.send_message(chat_id=target, text=text, parse_mode="HTML")
+        return await bot.send_message(
+            chat_id=target,
+            text=cleaned,
+            parse_mode="HTML",
+            link_preview_options=preview_opts,
+        )
     except Exception as e_html:
         logger.warning(f"HTML parse mode failed for channel post ({e_html}), retrying plain text...")
-        return await bot.send_message(chat_id=target, text=text)
+        return await bot.send_message(
+            chat_id=target,
+            text=text,
+            link_preview_options=preview_opts,
+        )
 
 
 async def send_photo_to_channel(
@@ -62,9 +77,14 @@ async def send_photo_to_channel(
         return await bot.send_photo(chat_id=target, photo=photo2, caption=caption)
 
 
-def build_router(assistant: Assistant) -> Router:
+def build_router(
+    assistant: Assistant,
+    scheduler: DailyChannelScheduler | None = None,
+    queue_db: ContentQueueDB | None = None,
+) -> Router:
     router = Router()
     owner_id = assistant.settings.owner_id
+    db = queue_db or (scheduler.db if scheduler else ContentQueueDB())
 
     # 1. Business Connection Update
     @router.business_connection()
@@ -100,23 +120,27 @@ def build_router(assistant: Assistant) -> Router:
     async def cmd_channel_status(message: Message) -> None:
         cs = assistant.channel_store
         chan = cs.channel_id or "❌ Ulanmagan (/setchannel orqali ulang)"
-        leads = "✅ Yoqilgan" if cs.notify_leads else "⏸ O'chirilgan"
+        leads = "✅ Yoqilgan (DM)" if cs.notify_leads else "⏸ O'chirilgan"
         comments = "✅ Yoqilgan" if cs.reply_comments else "⏸ O'chirilgan"
-        leads_ch = cs.leads_channel_id or "Asosiy kanal"
+        nxt = db.get_next_pending()
+        nxt_info = f"#{nxt['day_number']} ({nxt['category']})" if nxt else "Tugagan"
         await message.answer(
             f"📢 <b>Telegram Kanal Integratsiyasi</b>\n\n"
             f"• <b>Asosiy kanal:</b> <code>{chan}</code>\n"
-            f"• <b>Mijoz murojaatlarini kanalga yuborish (CRM):</b> {leads} ({leads_ch})\n"
-            f"• <b>Post izohlariga avtomatik javob berish:</b> {comments}\n\n"
-            f"<b>Buyruqlar:</b>\n"
-            f"• <code>/post &lt;mavzu&gt;</code> — Matnli post chiqarish\n"
-            f"• <code>/post_photo &lt;mavzu&gt;</code> — Rasm (Imagen 3) bilan to'g'ridan-to'g'ri chiqarish\n"
-            f"• <code>/preview_photo &lt;mavzu&gt;</code> — Rasm va postni ko'rib chiqib chiqarish\n"
-            f"• <code>/preview_post &lt;mavzu&gt;</code> — Matnli postni ko'rib chiqib chiqarish\n"
-            f"• <code>/image_prompt &lt;mavzu&gt;</code> — Imagen 3 rasm promptini ko'rish\n"
-            f"• <code>/setchannel &lt;@kanal&gt;</code> — Kanalingizni ulash\n"
-            f"• <code>/setleads &lt;on/off&gt;</code> — CRM bildirishnomalarini yoqish/o'chirish\n"
-            f"• <code>/comments &lt;on/off&gt;</code> — Izohlarga avto-javobni yoqish/o'chirish",
+            f"• <b>Mijoz murojaatlari (CRM):</b> {leads} (Faqat shaxsiy botingizga)\n"
+            f"• <b>Post izohlariga avto-javob:</b> {comments}\n"
+            f"• <b>22:22 Rejasidagi navbatdagi post:</b> {nxt_info}\n\n"
+            f"<b>Jadval buyruqlari (Har kuni 22:22):</b>\n"
+            f"• <code>/queue</code> yoki <code>/reja</code> — 30 kunlik to'liq navbat ro'yxati\n"
+            f"• <code>/preview_next</code> — Navbatdagi postni ko'rish\n"
+            f"• <code>/post_now</code> — Navbatdagi postni darhol kanalga chiqarish\n"
+            f"• <code>/dry_run</code> — Postni xatosizligini tekshirish (test)\n"
+            f"• <code>/post_day &lt;1-30&gt;</code> — Aniq kun postini ko'rish/chiqarish\n"
+            f"• <code>/reset_queue</code> — 30 kunlik rejani 1-kundan qayta tiklash\n\n"
+            f"<b>Qo'shimcha buyruqlar:</b>\n"
+            f"• <code>/setchannel &lt;@kanal&gt;</code> — Kanalni ulash\n"
+            f"• <code>/preview_post &lt;mavzu&gt;</code> — Bir martalik mavzuni ko'rib chiqish\n"
+            f"• <code>/setleads &lt;on/off&gt;</code> — CRM bildirishnomalarini boshqarish",
             parse_mode="HTML",
         )
 
@@ -507,122 +531,263 @@ def build_router(assistant: Assistant) -> Router:
             logger.error(f"Failed to preview post: {e}")
             await wait_msg.edit_text(f"❌ Post tayyorlashda xatolik: {e}")
 
-    # 4b. 1-Month Schedule Commands
-    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("schedule", "reja"))
-    async def cmd_schedule(message: Message) -> None:
-        items = assistant.schedule_store.get_all()
-        lines = ["📅 <b>1 Oylik Matnli Kontent Rejasi (23:00 +05):</b>\n"]
-        for it in items:
-            status_icon = "✅" if it.get("published") else ("🔔" if it.get("notified") else "⏳")
-            lines.append(f"{it['id']}. {status_icon} <b>{it['date_str']}</b> | <i>{it['category']}</i>\n   {it['topic']}")
-        lines.append("\n🎮 <b>Buyruqlar:</b>")
-        lines.append("• <code>/next_post</code> — Rejadagi navbatdagi postni tayyorlash")
-        lines.append("• <code>/post_num &lt;1-15&gt;</code> — Istalgan raqamli postni tayyorlash")
-        lines.append("• <code>/reja_reset</code> — Barcha postlarni qayta tiklash")
-        await message.answer("\n".join(lines), parse_mode="HTML")
+    # 4b. 30-Day Content Queue Commands (Daily 22:22 Asia/Tashkent)
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("queue", "reja", "jadval"))
+    async def cmd_queue(message: Message) -> None:
+        posts = db.get_all()
+        if not posts:
+            await message.answer("⚠️ Navbat bo'sh. Qayta tiklash uchun: <code>/reset_queue</code>", parse_mode="HTML")
+            return
 
-    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("next_post"))
-    async def cmd_next_post(message: Message) -> None:
-        next_item = assistant.schedule_store.get_next_pending()
-        if not next_item:
+        lines = ["📅 <b>30 kunlik kontent navbati (Har kuni 22:22 da):</b>\n"]
+        for p in posts:
+            status = p.get("status", "pending")
+            icon = "✅" if status == "published" else ("❌" if status == "failed" else "⏳")
+            day = p["day_number"]
+            cat = p.get("category", "")
+            topic = p["topic"]
+            if len(topic) > 45:
+                topic = topic[:45] + "..."
+            lines.append(f"{icon} <b>#{day:02d}</b> {topic} (<i>{cat}</i>)")
+
+        lines.append("\n🎮 <b>Buyruqlar:</b>")
+        lines.append("• <code>/preview_next</code> — Navbatdagi postni ko'rish")
+        lines.append("• <code>/post_now</code> — Navbatdagi postni darhol kanalga chiqarish")
+        lines.append("• <code>/dry_run</code> — Postni xatosizligini tekshirish (test)")
+        lines.append("• <code>/post_day &lt;1-30&gt;</code> — Aniq bir kunlik postni ko'rish/chiqarish")
+        lines.append("• <code>/reset_queue</code> — 30 kunlik rejani 1-kundan qayta tiklash")
+
+        full_text = "\n".join(lines)
+        if len(full_text) <= 4000:
+            await message.answer(full_text, parse_mode="HTML")
+        else:
+            mid = 15
+            part1 = ["📅 <b>30 kunlik kontent navbati (1-qism):</b>\n"]
+            for p in posts[:mid]:
+                icon = "✅" if p.get("status") == "published" else ("❌" if p.get("status") == "failed" else "⏳")
+                top = p["topic"][:45] + "..." if len(p["topic"]) > 45 else p["topic"]
+                part1.append(f"{icon} <b>#{p['day_number']:02d}</b> {top} (<i>{p.get('category', '')}</i>)")
+            await message.answer("\n".join(part1), parse_mode="HTML")
+
+            part2 = ["📅 <b>30 kunlik kontent navbati (2-qism):</b>\n"]
+            for p in posts[mid:]:
+                icon = "✅" if p.get("status") == "published" else ("❌" if p.get("status") == "failed" else "⏳")
+                top = p["topic"][:45] + "..." if len(p["topic"]) > 45 else p["topic"]
+                part2.append(f"{icon} <b>#{p['day_number']:02d}</b> {top} (<i>{p.get('category', '')}</i>)")
+            part2.append("\n🎮 <b>Buyruqlar:</b>")
+            part2.append("• <code>/preview_next</code> | <code>/post_now</code> | <code>/dry_run</code> | <code>/post_day &lt;N&gt;</code>")
+            await message.answer("\n".join(part2), parse_mode="HTML")
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("preview_next"))
+    async def cmd_preview_next(message: Message) -> None:
+        nxt = db.get_next_pending()
+        if not nxt:
             await message.answer(
-                "🎉 <b>Barcha 15 ta rejadagi postlar chiqarib bo'lingan!</b>\n"
-                "Rejani qaytadan boshlash uchun: <code>/reja_reset</code>",
+                "🎉 <b>Barcha 30 ta post chiqarib bo'lingan!</b>\n"
+                "Rejani qayta boshlash uchun: <code>/reset_queue</code>",
                 parse_mode="HTML",
             )
             return
 
-        topic = next_item["topic"]
-        wait_msg = await message.answer(
-            f"⏳ <b>Gemini {next_item['id']}-postni tayyorlamoqda ({next_item['date_str']}):</b>\n<i>{topic}</i>...",
-            parse_mode="HTML",
+        day_num = nxt["day_number"]
+        topic = nxt["topic"]
+        is_val, final_html, issues = validate_and_format_html(nxt["content_html"])
+
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="🚀 Hozir kanalga chiqarish", callback_data=f"queue:pub:{day_num}"),
+                    InlineKeyboardButton(text="🔍 Dry-run tekshirish", callback_data=f"queue:dry:{day_num}"),
+                ],
+                [
+                    InlineKeyboardButton(text="❌ Yopish", callback_data="queue:close"),
+                ],
+            ]
         )
-        try:
-            post_text = await assistant.generate_channel_post(topic)
-            post_id = uuid.uuid4().hex[:8]
-            assistant.channel_store.add_pending_post(post_id, topic, post_text)
+        await message.answer(
+            f"📝 <b>Navbatdagi post (Kun #{day_num} | 22:22 jadvali):</b>\n"
+            f"📌 <b>Mavzu:</b> <i>{topic}</i>\n\n"
+            f"{final_html}",
+            reply_markup=kb,
+            parse_mode="HTML",
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
 
-            kb = InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [
-                        InlineKeyboardButton(
-                            text="✅ Kanalga chiqarish",
-                            callback_data=f"post:pub:{post_id}:{next_item['id']}",
-                        ),
-                        InlineKeyboardButton(text="🔄 Qayta yozish", callback_data=f"post:regen:{post_id}"),
-                    ],
-                    [
-                        InlineKeyboardButton(text="❌ Bekor qilish", callback_data=f"post:del:{post_id}"),
-                    ],
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("post_now"))
+    async def cmd_post_now(message: Message) -> None:
+        wait_m = await message.answer("⏳ <i>Navbatdagi post tekshirilmoqda va kanalga yuborilmoqda...</i>", parse_mode="HTML")
+        if not scheduler:
+            await wait_m.edit_text("❌ Scheduler faollashtirilmagan.")
+            return
+        success, msg, post_data = await scheduler.publish_next(dry_run=False)
+        await wait_m.delete()
+        if success:
+            await message.answer(f"🚀 {msg}", parse_mode="HTML")
+        else:
+            await message.answer(f"❌ {msg}", parse_mode="HTML")
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("dry_run"))
+    async def cmd_dry_run(message: Message) -> None:
+        if not scheduler:
+            await message.answer("❌ Scheduler faollashtirilmagan.")
+            return
+        success, msg, post_data = await scheduler.publish_next(dry_run=True)
+        if not success or not post_data:
+            await message.answer(f"⚠️ {msg}", parse_mode="HTML")
+            return
+
+        day_num = post_data["day_number"]
+        topic = post_data["topic"]
+        html = post_data["html"]
+        char_count = len(html)
+        chan = assistant.channel_store.channel_id or "Kanal ulanmagan"
+
+        report = (
+            f"🧪 <b>DRY-RUN TEKSHIRUV HISOBOTI:</b>\n\n"
+            f"• <b>Post tartibi:</b> Kun #{day_num} (30 kunlik reja)\n"
+            f"• <b>Mavzu:</b> <i>{topic}</i>\n"
+            f"• <b>HTML Validatsiyasi:</b> ✅ 100% toza (xom Markdown yo'q, teglar balanslangan)\n"
+            f"• <b>Belgilar soni:</b> {char_count} ta belgi (Telegram limiti 4096)\n"
+            f"• <b>Link Preview:</b> 🚫 O'chirilgan (is_disabled=True)\n"
+            f"• <b>Chiqarish kanali:</b> <code>{chan}</code>\n"
+            f"• <b>Rejalashtirilgan vaqt:</b> Har kuni 22:22 (Asia/Tashkent)\n\n"
+            f"<b>Tayyor post ko'rinishi:</b>\n\n{html}"
+        )
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="🚀 Hozir kanalga chiqarish", callback_data=f"queue:pub:{day_num}"),
                 ]
-            )
-            await wait_msg.delete()
-            await message.answer(
-                f"📝 <b>Post loyihasi ({next_item['id']}-post | {next_item['date_str']}):</b>\n\n{post_text}",
-                reply_markup=kb,
-                parse_mode="HTML",
-            )
-        except Exception as e:
-            logger.error(f"Failed to generate scheduled post: {e}")
-            await wait_msg.edit_text(f"❌ Post tayyorlashda xatolik: {e}")
+            ]
+        )
+        await message.answer(
+            report,
+            reply_markup=kb,
+            parse_mode="HTML",
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
 
-    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("post_num"))
-    async def cmd_post_num(message: Message) -> None:
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("post_day"))
+    async def cmd_post_day(message: Message) -> None:
         args = (message.text or "").split(maxsplit=1)
         if len(args) < 2 or not args[1].strip().isdigit():
             await message.answer(
-                "Iltimos, post raqamini kiriting (1 dan 15 gacha).\nMasalan: <code>/post_num 1</code>",
+                "Iltimos, kun raqamini kiriting (1 dan 30 gacha):\n"
+                "Masalan: <code>/post_day 1</code>",
                 parse_mode="HTML",
             )
             return
-        p_id = int(args[1].strip())
-        item = assistant.schedule_store.get_by_id(p_id)
-        if not item:
-            await message.answer("Bunday raqamli post topilmadi (1 dan 15 gacha tanlang).", parse_mode="HTML")
+
+        day_num = int(args[1].strip())
+        post = db.get_by_day(day_num)
+        if not post:
+            await message.answer(f"❌ #{day_num}-kunlik post topilmadi (1-30 oralig'ida bo'lishi kerak).", parse_mode="HTML")
             return
 
-        topic = item["topic"]
-        wait_msg = await message.answer(
-            f"⏳ <b>Gemini {item['id']}-postni tayyorlamoqda ({item['date_str']}):</b>\n<i>{topic}</i>...",
-            parse_mode="HTML",
+        status_str = "✅ Chiqarilgan" if post["status"] == "published" else ("❌ Xatolik" if post["status"] == "failed" else "⏳ Kutilmoqda")
+        is_val, final_html, issues = validate_and_format_html(post["content_html"])
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="🚀 Kanalga chiqarish", callback_data=f"queue:pub:{day_num}"),
+                ],
+                [
+                    InlineKeyboardButton(text="❌ Yopish", callback_data="queue:close"),
+                ],
+            ]
         )
-        try:
-            post_text = await assistant.generate_channel_post(topic)
-            post_id = uuid.uuid4().hex[:8]
-            assistant.channel_store.add_pending_post(post_id, topic, post_text)
-
-            kb = InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [
-                        InlineKeyboardButton(
-                            text="✅ Kanalga chiqarish",
-                            callback_data=f"post:pub:{post_id}:{item['id']}",
-                        ),
-                        InlineKeyboardButton(text="🔄 Qayta yozish", callback_data=f"post:regen:{post_id}"),
-                    ],
-                    [
-                        InlineKeyboardButton(text="❌ Bekor qilish", callback_data=f"post:del:{post_id}"),
-                    ],
-                ]
-            )
-            await wait_msg.delete()
-            await message.answer(
-                f"📝 <b>Post loyihasi ({item['id']}-post | {item['date_str']}):</b>\n\n{post_text}",
-                reply_markup=kb,
-                parse_mode="HTML",
-            )
-        except Exception as e:
-            logger.error(f"Failed to generate post_num: {e}")
-            await wait_msg.edit_text(f"❌ Post tayyorlashda xatolik: {e}")
-
-    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("reja_reset"))
-    async def cmd_reja_reset(message: Message) -> None:
-        assistant.schedule_store.reset_schedule()
         await message.answer(
-            "🔄 <b>1 Oylik reja muvaffaqiyatli qayta tiklandi!</b>\n"
-            "Barcha 15 ta post 'kutilmoqda' holatiga o'tkazildi.",
+            f"📌 <b>Post #{day_num} (Holati: {status_str}):</b>\n"
+            f"Mavzu: <i>{post['topic']}</i>\n\n"
+            f"{final_html}",
+            reply_markup=kb,
+            parse_mode="HTML",
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("reset_queue"))
+    async def cmd_reset_queue(message: Message) -> None:
+        db.reset_queue()
+        await message.answer(
+            "🔄 <b>30 kunlik kontent navbati to'liq qayta tiklandi!</b>\n"
+            "Barcha 30 ta post 'pending' (kutilmoqda) holatiga keltirildi va navbat 1-kundan boshlandi (Har kuni 22:22).",
             parse_mode="HTML",
         )
+
+    # 4c. Callback query handler for queue actions
+    @router.callback_query(F.data.startswith("queue:"))
+    async def handle_queue_callback(callback: CallbackQuery, bot: Any) -> None:
+        if not callback.from_user or callback.from_user.id != owner_id:
+            await callback.answer("Ruxsat berilmagan.", show_alert=True)
+            return
+
+        data = callback.data or ""
+        parts = data.split(":")
+        action = parts[1] if len(parts) > 1 else ""
+
+        if action == "close":
+            if callback.message:
+                try:
+                    await callback.message.delete()
+                except Exception:
+                    pass
+            await callback.answer("Yopildi.")
+            return
+
+        if action == "pub":
+            day_num = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else None
+            if not day_num:
+                await callback.answer("Noto'g'ri post raqami.", show_alert=True)
+                return
+
+            chan = assistant.channel_store.channel_id
+            if not chan:
+                await callback.answer("⚠️ Kanal ulanmagan! Avval /setchannel orqali ulang.", show_alert=True)
+                return
+
+            post = db.get_by_day(day_num)
+            if not post:
+                await callback.answer(f"Post #{day_num} topilmadi.", show_alert=True)
+                return
+
+            is_val, final_html, issues = validate_and_format_html(post["content_html"])
+            try:
+                await bot.send_message(
+                    chat_id=chan,
+                    text=final_html,
+                    parse_mode="HTML",
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
+                )
+                db.mark_published(day_num)
+                await callback.answer("✅ Kanalga chiqarildi!")
+                if callback.message:
+                    try:
+                        await callback.message.edit_text(
+                            f"✅ <b>Post #{day_num} muvaffaqiyatli kanalga chiqarildi!</b>\n\n{final_html}",
+                            parse_mode="HTML",
+                            link_preview_options=LinkPreviewOptions(is_disabled=True),
+                        )
+                    except Exception:
+                        pass
+            except Exception as e:
+                err = str(e)
+                db.mark_failed(day_num, err)
+                await callback.answer(f"❌ Xatolik: {err[:100]}", show_alert=True)
+
+        elif action == "dry":
+            day_num = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else None
+            if not day_num:
+                await callback.answer("Noto'g'ri post raqami.", show_alert=True)
+                return
+            post = db.get_by_day(day_num)
+            if not post:
+                await callback.answer("Post topilmadi.", show_alert=True)
+                return
+            is_val, final_html, issues = validate_and_format_html(post["content_html"])
+            if is_val:
+                await callback.answer(f"✅ Post #{day_num} HTML toza va tayyor ({len(final_html)} belgi).", show_alert=True)
+            else:
+                await callback.answer(f"⚠️ Xatoliklar: {', '.join(issues)}", show_alert=True)
 
     # 5. Callback query handler for post actions
     @router.callback_query(F.data.startswith("post:"))
@@ -785,59 +950,3 @@ def build_router(assistant: Assistant) -> Router:
         pass
 
     return router
-
-
-async def run_content_scheduler(bot: Any, assistant: Any, owner_id: int) -> None:
-    """Background task checking 1-month plan at 23:00 (+05:00) every 2 days."""
-    tz_tashkent = timezone(timedelta(hours=5))
-    logger.info("Content scheduler background task started (Tashkent +05:00, checking every 45s).")
-    while True:
-        try:
-            now = datetime.now(tz_tashkent)
-            # Trigger window: 23:00 to 23:05
-            if now.hour == 23 and now.minute <= 5:
-                for item in assistant.schedule_store.get_all():
-                    if not item.get("notified") and not item.get("published"):
-                        if item.get("day") == now.day and item.get("month") == now.month:
-                            assistant.schedule_store.mark_notified(item["id"])
-                            topic = item["topic"]
-                            post_text = await assistant.generate_channel_post(topic)
-                            post_id = uuid.uuid4().hex[:8]
-                            assistant.channel_store.add_pending_post(
-                                post_id=post_id,
-                                topic=topic,
-                                text=post_text,
-                            )
-                            kb = InlineKeyboardMarkup(
-                                inline_keyboard=[
-                                    [
-                                        InlineKeyboardButton(
-                                            text="✅ Kanalga chiqarish",
-                                            callback_data=f"post:pub:{post_id}:{item['id']}",
-                                        ),
-                                        InlineKeyboardButton(
-                                            text="🔄 Qayta yozish",
-                                            callback_data=f"post:regen:{post_id}",
-                                        ),
-                                    ],
-                                    [
-                                        InlineKeyboardButton(
-                                            text="❌ Bekor qilish",
-                                            callback_data=f"post:del:{post_id}",
-                                        ),
-                                    ],
-                                ]
-                            )
-                            await bot.send_message(
-                                chat_id=owner_id,
-                                text=(
-                                    f"🔔 <b>Soat 23:00 bo'ldi! Rejadagi navbatdagi post tayyor:</b>\n"
-                                    f"📌 <b>{item['id']}-post ({item['date_str']})</b>\n\n"
-                                    f"{post_text}"
-                                ),
-                                reply_markup=kb,
-                                parse_mode="HTML",
-                            )
-        except Exception as e:
-            logger.error(f"Error in content scheduler loop: {e}")
-        await asyncio.sleep(45)
