@@ -20,8 +20,11 @@ from aiogram.types import (
 )
 
 from assistant.db import ContentQueueDB
-from assistant.html_formatter import validate_and_format_html
-from assistant.scheduler import DailyChannelScheduler
+from assistant.html_formatter import (
+    validate_and_format_html,
+    validate_special_post_html,
+)
+from assistant.scheduler import DailyChannelScheduler, build_special_hitl_keyboard
 from assistant.service import Assistant
 
 logger = logging.getLogger("assistant")
@@ -124,13 +127,21 @@ def build_router(
         comments = "✅ Yoqilgan" if cs.reply_comments else "⏸ O'chirilgan"
         nxt = db.get_next_pending()
         nxt_info = f"#{nxt['day_number']} ({nxt['category']})" if nxt else "Tugagan"
+        nxt_spec = db.get_next_pending_special_post()
+        spec_info = f"{nxt_spec['target_date']} ({nxt_spec['post_type']})" if nxt_spec else "Tugagan"
         await message.answer(
             f"📢 <b>Telegram Kanal Integratsiyasi</b>\n\n"
             f"• <b>Asosiy kanal:</b> <code>{chan}</code>\n"
             f"• <b>Mijoz murojaatlari (CRM):</b> {leads} (Faqat shaxsiy botingizga)\n"
             f"• <b>Post izohlariga avto-javob:</b> {comments}\n"
-            f"• <b>22:22 Rejasidagi navbatdagi post:</b> {nxt_info}\n\n"
-            f"<b>Jadval buyruqlari (Har kuni 22:22):</b>\n"
+            f"• <b>22:22 Rejasidagi navbatdagi post:</b> {nxt_info}\n"
+            f"• <b>23:00 Dekabr maxsus posti:</b> {spec_info}\n\n"
+            f"<b>Dekabr 23:00 Avto-Jadval buyruqlari (11 sana):</b>\n"
+            f"• <code>/special</code> — Dekabr 2026 (23:00 avto-post) ro'yxati\n"
+            f"• <code>/preview_special [YYYY-MM-DD]</code> — Postni oldindan ko'rish (qo'lda)\n"
+            f"• <code>/special_dry_run [YYYY-MM-DD]</code> — Kod va HTML tekshiruvi\n"
+            f"• <code>/reset_special</code> — Dekabr 23:00 jadvalini qayta tiklash\n\n"
+            f"<b>Kunlik 22:22 Jadval buyruqlari:</b>\n"
             f"• <code>/queue</code> yoki <code>/reja</code> — 30 kunlik to'liq navbat ro'yxati\n"
             f"• <code>/preview_next</code> — Navbatdagi postni ko'rish\n"
             f"• <code>/post_now</code> — Navbatdagi postni darhol kanalga chiqarish\n"
@@ -788,6 +799,203 @@ def build_router(
                 await callback.answer(f"✅ Post #{day_num} HTML toza va tayyor ({len(final_html)} belgi).", show_alert=True)
             else:
                 await callback.answer(f"⚠️ Xatoliklar: {', '.join(issues)}", show_alert=True)
+
+    # 4d. Special December 2026 Schedule Commands (23:00 Asia/Tashkent auto-publish)
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("special", "december"))
+    async def cmd_special_schedule(message: Message) -> None:
+        posts = db.get_all_special_posts()
+        if not posts:
+            await message.answer("⚠️ Dekabr jadvali bo'sh.", parse_mode="HTML")
+            return
+
+        lines = ["📅 <b>2026-yil Dekabr Maxsus Jadvali (Soat 23:00 +05 | Avtomatik):</b>\n"]
+        for p in posts:
+            status = p.get("status", "pending")
+            if p.get("is_sent") or status == "sent":
+                icon = "✅"
+            elif status == "skipped":
+                icon = "⏭"
+            elif status == "failed":
+                icon = "❌"
+            elif p.get("is_generated") or status == "awaiting_approval":
+                icon = "🔔"
+            else:
+                icon = "⏳"
+
+            ptype = "💻 <code>code</code>" if p["post_type"] == "code" else "📝 <code>article</code>"
+            topic = p["topic"]
+            if len(topic) > 52:
+                topic = topic[:52] + "..."
+            lines.append(f"{icon} <b>{p['target_date']}</b> [{ptype}]\n   {topic}")
+
+        lines.append("\n🎮 <b>Buyruqlar:</b>")
+        lines.append("• <code>/preview_special</code> — Navbatdagi sanani oldindan ko'rish")
+        lines.append("• <code>/preview_special 2026-12-10</code> — Aniq sanani tayyorlash/ko'rish")
+        lines.append("• <code>/special_dry_run 2026-12-10</code> — One-click copy kod & HTML tekshiruvi")
+        lines.append("• <code>/reset_special</code> — Barcha 11 ta sanani qayta tiklash")
+        await message.answer("\n".join(lines), parse_mode="HTML")
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("preview_special"))
+    async def cmd_preview_special(message: Message, bot: Any) -> None:
+        args = (message.text or "").split(maxsplit=1)
+        if len(args) > 1 and args[1].strip():
+            post = db.get_special_post_by_date(args[1].strip())
+        else:
+            post = db.get_next_pending_special_post()
+
+        if not post:
+            await message.answer(
+                "❌ Ko'rsatilgan sana topilmadi yoki barcha 11 ta post chiqarilgan.\n"
+                "Sanani tekshirish uchun: <code>/special</code>",
+                parse_mode="HTML",
+            )
+            return
+
+        target_date = post["target_date"]
+        wait_msg = await message.answer(
+            f"⏳ <b>{target_date} ({post['post_type']}) posti tayyorlanmoqda...</b>",
+            parse_mode="HTML",
+        )
+        sched = scheduler or DailyChannelScheduler(bot, assistant, owner_id, db=db)
+
+        if post.get("draft_html"):
+            _, final_html, _ = validate_special_post_html(
+                post["draft_html"], post_type=post["post_type"]
+            )
+            source = "draft"
+        else:
+            final_html, source = await sched.generate_special_draft(post, use_ai=True)
+            db.save_special_post_draft(target_date, final_html, mark_generated=False)
+
+        type_label = "Kodli post (Python)" if post["post_type"] == "code" else "Muhandislik maqolasi"
+        try:
+            await wait_msg.delete()
+        except Exception:
+            pass
+        await message.answer(
+            f"📝 <b>Maxsus 23:00 Post Loyihasi ({source})</b>\n"
+            f"📅 <b>Sana:</b> <code>{target_date}</code> | 🏷 <b>Tur:</b> <i>{type_label}</i>\n"
+            f"📌 <b>Mavzu:</b> <i>{post['topic']}</i>\n\n"
+            f"{final_html}",
+            reply_markup=build_special_hitl_keyboard(target_date),
+            parse_mode="HTML",
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("special_dry_run"))
+    async def cmd_special_dry_run(message: Message, bot: Any) -> None:
+        args = (message.text or "").split(maxsplit=1)
+        target_date = args[1].strip() if len(args) > 1 and args[1].strip() else None
+        if not target_date:
+            nxt = db.get_next_pending_special_post()
+            target_date = nxt["target_date"] if nxt else "2026-12-10"
+
+        sched = scheduler or DailyChannelScheduler(bot, assistant, owner_id, db=db)
+        is_valid, msg, data = await sched.trigger_special_post(target_date=target_date, dry_run=True)
+        if not data:
+            await message.answer(f"⚠️ {msg}", parse_mode="HTML")
+            return
+
+        html_out = data["html"]
+        has_pre_python = '<pre><code class="language-python">' in html_out
+        chan = assistant.channel_store.channel_id or "Kanal ulanmagan"
+        report = (
+            f"🧪 <b>SPECIAL 23:00 DRY-RUN HISOBOTI:</b>\n\n"
+            f"• <b>Sana:</b> <code>{data['target_date']}</code> (23:00 Asia/Tashkent)\n"
+            f"• <b>Tur:</b> <code>{data['post_type']}</code>\n"
+            f"• <b>Validatsiya:</b> {'✅ Toza' if is_valid else '❌ Xatolik bor'}\n"
+            f"• <b>One-click Python blok:</b> {'✅ Bor' if has_pre_python else '➖ Maqola'}\n"
+            f"• <b>Belgilar soni:</b> {len(html_out)} / 4096\n"
+            f"• <b>Kanal:</b> <code>{chan}</code>\n\n"
+            f"{html_out}"
+        )
+        await message.answer(
+            report,
+            reply_markup=build_special_hitl_keyboard(data["target_date"]),
+            parse_mode="HTML",
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("reset_special"))
+    async def cmd_reset_special(message: Message) -> None:
+        db.reset_special_posts()
+        await message.answer(
+            "🔄 <b>Dekabr 2026 (23:00) maxsus jadvali qayta tiklandi!</b>\n"
+            "Barcha 11 ta sana <code>pending</code> holatiga qaytarildi.",
+            parse_mode="HTML",
+        )
+
+    @router.callback_query(F.data.startswith("special:"))
+    async def handle_special_callback(callback: CallbackQuery, bot: Any) -> None:
+        if not callback.from_user or callback.from_user.id != owner_id:
+            await callback.answer("Ruxsat berilmagan.", show_alert=True)
+            return
+
+        data = callback.data or ""
+        parts = data.split(":", 2)
+        if len(parts) < 3:
+            return
+
+        action, target_date = parts[1], parts[2]
+        sched = scheduler or DailyChannelScheduler(bot, assistant, owner_id, db=db)
+
+        if action == "pub":
+            success, msg, res_data = await sched.approve_and_publish_special_post(target_date)
+            if success and res_data:
+                await callback.answer("✅ Kanalga chiqarildi!")
+                if callback.message:
+                    try:
+                        await callback.message.edit_text(
+                            f"✅ <b>{target_date} posti kanalga chiqarildi!</b>\n\n{res_data['html']}",
+                            parse_mode="HTML",
+                            link_preview_options=LinkPreviewOptions(is_disabled=True),
+                        )
+                    except Exception:
+                        pass
+            else:
+                await callback.answer(msg[:190], show_alert=True)
+
+        elif action == "regen":
+            post = db.get_special_post_by_date(target_date)
+            if not post:
+                await callback.answer("Sana topilmadi.", show_alert=True)
+                return
+            if post.get("is_sent"):
+                await callback.answer("Bu post allaqachon kanalga chiqarilgan!", show_alert=True)
+                return
+            await callback.answer("🔄 Gemini orqali qayta yozilmoqda...")
+            new_html, source = await sched.generate_special_draft(post, use_ai=True)
+            db.save_special_post_draft(
+                target_date,
+                new_html,
+                mark_generated=bool(post.get("is_generated")),
+            )
+            type_label = "Kodli post (Python)" if post["post_type"] == "code" else "Muhandislik maqolasi"
+            if callback.message:
+                try:
+                    await callback.message.edit_text(
+                        f"📝 <b>Qayta yozilgan loyiha ({source})</b>\n"
+                        f"📅 <b>Sana:</b> <code>{target_date}</code> | 🏷 <b>Tur:</b> <i>{type_label}</i>\n"
+                        f"📌 <b>Mavzu:</b> <i>{post['topic']}</i>\n\n"
+                        f"{new_html}",
+                        reply_markup=build_special_hitl_keyboard(target_date),
+                        parse_mode="HTML",
+                        link_preview_options=LinkPreviewOptions(is_disabled=True),
+                    )
+                except Exception as exc:
+                    logger.warning(f"Failed to update regenerated special preview: {exc}")
+
+        elif action == "skip":
+            db.mark_special_post_skipped(target_date)
+            if callback.message:
+                try:
+                    await callback.message.edit_text(
+                        f"⏭ <b>{target_date} maxsus posti bekor qilindi (o‘tkazib yuborildi).</b>",
+                        parse_mode="HTML",
+                    )
+                except Exception:
+                    pass
+            await callback.answer("Bekor qilindi.")
 
     # 5. Callback query handler for post actions
     @router.callback_query(F.data.startswith("post:"))

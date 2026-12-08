@@ -30,6 +30,7 @@ from assistant.prompts import (
     build_channel_post_prompt,
     build_comment_reply_prompt,
     build_image_prompt_for_topic,
+    build_special_channel_post_prompt,
     build_system_prompt,
     build_user_prompt,
 )
@@ -256,6 +257,24 @@ class Assistant:
         rules = self.read_channel_rules()
         now_str = datetime.fromtimestamp(self.clock()).strftime("%Y-%m-%d %H:%M:%S")
         sys_p, usr_p = build_channel_post_prompt(profile, topic, now_str, channel_rules=rules)
+        return await self.generator.generate(sys_p, usr_p)
+
+    async def generate_special_channel_post(
+        self,
+        topic: str,
+        post_type: str,
+        target_date: str,
+    ) -> str:
+        """Generate a December 2026 special post (type: 'code' or 'article') for automatic publishing."""
+        profile = read_profile(self.settings.profile_path)
+        rules = self.read_channel_rules()
+        sys_p, usr_p = build_special_channel_post_prompt(
+            profile,
+            topic,
+            post_type,
+            target_date,
+            channel_rules=rules,
+        )
         return await self.generator.generate(sys_p, usr_p)
 
     async def generate_channel_image_prompt(self, topic: str, post_text: str) -> str:
@@ -559,6 +578,9 @@ class Assistant:
             "/resume - Botni qayta ishga tushirish\n\n"
             "📢 Telegram Kanal buyruqlari:\n"
             "/channel - Kanal sozlamalari va holati\n"
+            "/special - Dekabr 2026 (23:00 avto-post) 11 ta maxsus post rejasi\n"
+            "/preview_special - Dekabr maxsus postini oldindan ko'rish (qo'lda)\n"
+            "/queue - Har kungi 22:22 (30 kunlik) reja\n"
             "/setchannel <@kanal> - Kanalni ulash\n"
             "/post <mavzu> - Kanalga post chiqarish\n"
             "/preview_post <mavzu> - Postni ko'rib chiqib chiqarish\n"

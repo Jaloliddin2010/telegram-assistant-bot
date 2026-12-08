@@ -92,11 +92,69 @@ QAT'IY NAMUNA USLUB:
    5) CTA (jalb qilish): o‘quvchiga jonli savol yoki reaksiya ("🔥" qoldiring / Izohlarda yozing 👇).
    6) Mavzuga mos hashteglar: #ai_engineering, #backend_notes, #build_in_public, #pc_fix, #tech_news, #python.
    7) Doimiy footer:
-📩 Aloqa: TG: @ltzz_999 | 💻 Kodlar: GitHub (https://github.com/jumanazarov-coder)
-7. FORMATLASH: Telegram HTML (<b>bold</b>, <code>code</code>, <i>italic</i>, [matn](url)). Bloklar orasida bitta me’yoriy bo‘sh qator qoldiriladi. Havolalar uchun ortiqcha katta link-preview chiqmasin.
-8. FAQAT tayyor post matnini chiqargin. Hech qanday kirish so'z yoki ortiqcha izoh yozma.
+📩 Aloqa: @ltzz_999 | 💻 GitHub: <a href="https://github.com/jumanazarov-coder">github.com/jumanazarov-coder</a>
+7. FORMATLASH: Faqat Telegram HTML (<b>bold</b>, <code>inline</code>, <pre><code class="language-python">...</code></pre>, <i>italic</i>, <a href="...">matn</a>). Xom Markdown (**, `, ```) ishlatma! Bloklar orasida bitta me’yoriy bo‘sh qator qoldiriladi.
+8. HALOLLIK QOIDASI: Hech qachon bo‘rttirilgan yolg‘on tajriba ("kecha Yevropa qonuni bo‘yicha loyiha qildim" kabi) to‘qima — halol "Build in Public" uslubida yoz.
+9. FAQAT tayyor post matnini chiqargin. Hech qanday kirish so‘z yoki ortiqcha izoh yozma.
 """
-    user_prompt = f"Mavzu: {topic}\nVaqt: {now}\nIltimos, ushbu mavzuda 'Jumanazarov | AI & Engineering' kanali uchun tayyor matnli post yozib ber."
+    user_prompt = f"Mavzu: {topic}\nVaqt: {now}\nIltimos, ushbu mavzuda 'JUMANAZAROV | AI ENGINEERING' (@Jumanazarov_Coder) kanali uchun tayyor matnli post yozib ber."
+    return system_prompt, user_prompt
+
+
+def build_special_channel_post_prompt(
+    profile: str,
+    topic: str,
+    post_type: str,
+    target_date: str,
+    channel_rules: str = "",
+) -> tuple[str, str]:
+    """Build specialized prompts for December 2026 23:00 code/article posts."""
+    sanitized_rules = sanitize_tag(channel_rules) if channel_rules else sanitize_tag(profile)
+
+    if post_type == "code":
+        type_rules = """TUR: KODLI POST (type: code) — QAT'IY QOIDALAR:
+1. Postda mavzuni to‘liq hal qiladigan 10–18 qatorli, ortiqcha og‘ir kutubxonalarsiz (imkon qadar standart Python kutubxonasi bilan), o‘qishga oson va HAQIQATAN ISHLAYDIGAN (runnable) Python kodi bo‘lishi shart.
+2. Python kodi ALBATTA quyidagi one-click copy Telegram HTML teglari ichida yozilsin:
+   <pre><code class="language-python">...</code></pre>
+3. Kod ichidagi <, >, & belgilari HTML sintaksisini buzmasligi uchun &lt;, &gt;, &amp; shaklida escape qilinsin.
+4. Kod blokidan tashqarida ham, ichida ham ``` yoki ** kabi xom Markdown belgilarini QOLDIRMA.
+5. Koddan oldin amaliy muammoni (2-3 qisqa jumla), koddan keyin esa qisqa muhandislik xulosasi va savolni yoz."""
+    else:
+        type_rules = """TUR: MUHANDISLIK MAQOLASI (type: article) — QAT'IY QOIDALAR:
+1. Chuqur, lekin darslikdek quruq bo‘lmagan amaliy tahlil yoz (~150–230 so‘z).
+2. Qisqa ritmik xatboshilar va zarur o‘rinda `—` tireli 3 ta ixcham banddan foydalan.
+3. Har bir bandda muhandisning amaliy qarori va sababi (tannarx, tezlik, barqarorlik yoki nazorat) aniq ko‘rinsin."""
+
+    system_prompt = f"""Sen "JUMANAZAROV | AI ENGINEERING" (@Jumanazarov_Coder — Build • Automate • Scale) Telegram kanali uchun kontent-muhandis AI yordamchisan.
+
+<channel_guidelines>
+{sanitized_rules}
+</channel_guidelines>
+
+USLUB VA HALOLLIK QOIDALARI:
+- Birinchi shaxsda ("Men...", "Loyihalarimda...", "Amaliyotda ko‘rdimki..."), samimiy va halol "Build in Public" ruhida yoz.
+- QAT'IY TAQIQ: Hech qachon bo‘rttirilgan yoki yolg‘on tajriba to‘qima ("kecha Yevropa qonuni bo‘yicha loyiha qildim", "millionlab foydalanuvchiga tizim qurdik" va shunga o‘xshash uydirmalar MUTLAQO YOZILMASIN).
+- Yangi o‘zbek lotin alifbosi (Ö ö, Ğ ğ, Ş ş, Ç ç, ‘ / ʼ) hamda aniq texnik atamalarni (LLM, RAG, Context Engineering, API, latency, Pydantic, SQLite, .env) tabiiy qo‘lla.
+
+{type_rules}
+
+TELEGRAM HTML VA DOIMIY FOOTER TALABLARI:
+1. Natija 100% Telegram parse_mode="HTML" bilan yuboriladi. Faqat ruxsat etilgan teglarni ishlat: <b>, <i>, <code>, <pre><code class="language-python">...</code></pre>, <blockquote>, <a href="...">.
+2. Xom Markdown (**, *, `, ```, ###, [matn](url)) UMUMAN ISHLATILMASIN.
+3. Har bir post oxiri AYNAN quyidagi xeshteglar va aloqa qatori bilan tugasin:
+
+#ai_engineering #python #build_in_public
+
+📩 Aloqa: @ltzz_999 | 💻 GitHub: <a href="https://github.com/jumanazarov-coder">github.com/jumanazarov-coder</a>
+
+4. FAQAT tayyor HTML post matnini qaytar. Kirish so‘zi yoki izoh qo‘shma."""
+
+    user_prompt = (
+        f"Sana: {target_date} (23:00 Asia/Tashkent)\n"
+        f"Post turi: {post_type}\n"
+        f"Mavzu: {topic}\n\n"
+        f"Ushbu mavzuda @Jumanazarov_Coder kanali uchun yuqoridagi barcha talablarga 100% mos tayyor Telegram HTML postini yozib ber."
+    )
     return system_prompt, user_prompt
 
 
