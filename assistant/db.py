@@ -7,6 +7,7 @@ and execution logs.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -1339,3 +1340,138 @@ class ContentQueueDB:
     def reset_special_posts(self) -> None:
         """Reset all 11 December 2026 special posts back to pending."""
         self.seed_special_december_posts(force_reset=True)
+
+    # --- Database Backup, Validation & Restore (Migration Helpers) ---
+
+    def _stats_from_connection(self, conn: sqlite3.Connection) -> Dict[str, int]:
+        """Compute summary counts from content_queue and scheduled_special_posts."""
+        conn.row_factory = sqlite3.Row
+        cq_rows = conn.execute(
+            "SELECT status, COUNT(*) AS cnt FROM content_queue GROUP BY status"
+        ).fetchall()
+        cq_counts = {str(r["status"]): int(r["cnt"]) for r in cq_rows}
+
+        sp_rows = conn.execute(
+            "SELECT is_sent, status, COUNT(*) AS cnt FROM scheduled_special_posts GROUP BY is_sent, status"
+        ).fetchall()
+        sp_total = 0
+        sp_sent = 0
+        sp_pending = 0
+        sp_skipped = 0
+        sp_failed = 0
+        for r in sp_rows:
+            cnt = int(r["cnt"])
+            sp_total += cnt
+            if r["is_sent"]:
+                sp_sent += cnt
+            elif r["status"] == "skipped":
+                sp_skipped += cnt
+            elif r["status"] == "failed":
+                sp_failed += cnt
+            else:
+                sp_pending += cnt
+
+        return {
+            "cq_total": sum(cq_counts.values()),
+            "cq_published": cq_counts.get("published", 0),
+            "cq_pending": cq_counts.get("pending", 0),
+            "cq_failed": cq_counts.get("failed", 0),
+            "sp_total": sp_total,
+            "sp_sent": sp_sent,
+            "sp_pending": sp_pending,
+            "sp_skipped": sp_skipped,
+            "sp_failed": sp_failed,
+        }
+
+    def get_backup_stats(self) -> Dict[str, int]:
+        """Return queue and special schedule counts from the active database."""
+        with closing(self._get_connection()) as conn:
+            return self._stats_from_connection(conn)
+
+    def create_backup(self, dest_path: Path) -> Path:
+        """Create a consistent SQLite snapshot using the sqlite3 online backup API."""
+        dest = Path(dest_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(str(self.db_path))) as src_conn:
+            src_conn.execute("PRAGMA busy_timeout = 5000;")
+            with closing(sqlite3.connect(str(dest))) as dst_conn:
+                src_conn.backup(dst_conn)
+                dst_conn.commit()
+        return dest
+
+    def validate_sqlite_backup_file(self, candidate_path: Path) -> Dict[str, int]:
+        """Verify candidate_path is a valid SQLite DB with required content tables."""
+        path = Path(candidate_path)
+        if not path.exists() or not path.is_file():
+            raise ValueError("Yuklangan fayl topilmadi.")
+        if path.stat().st_size < 100:
+            raise ValueError("Fayl hajmi juda kichik — haqiqiy SQLite baza emas.")
+
+        with open(path, "rb") as f:
+            header = f.read(16)
+        if header != b"SQLite format 3\x00":
+            raise ValueError("Noto‘g‘ri fayl formati: haqiqiy SQLite (.db) fayl emas.")
+
+        try:
+            with closing(sqlite3.connect(str(path))) as conn:
+                conn.execute("PRAGMA busy_timeout = 5000;")
+                integrity = conn.execute("PRAGMA integrity_check;").fetchone()
+                if not integrity or str(integrity[0]).lower() != "ok":
+                    raise ValueError("SQLite baza yaxlitligi (integrity_check) buzilgan.")
+
+                tables = {
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table';"
+                    ).fetchall()
+                }
+                required_tables = {"content_queue", "scheduled_special_posts"}
+                missing_tables = required_tables - tables
+                if missing_tables:
+                    missing_str = ", ".join(sorted(missing_tables))
+                    raise ValueError(f"Bazadan kerakli jadval(lar) topilmadi: {missing_str}")
+
+                cq_cols = {row[1] for row in conn.execute("PRAGMA table_info(content_queue);").fetchall()}
+                if not {"day_number", "topic", "content_html", "status"}.issubset(cq_cols):
+                    raise ValueError("content_queue jadvali ustunlari mos emas.")
+
+                sp_cols = {
+                    row[1]
+                    for row in conn.execute("PRAGMA table_info(scheduled_special_posts);").fetchall()
+                }
+                if not {"target_date", "post_type", "topic", "is_sent", "status"}.issubset(sp_cols):
+                    raise ValueError("scheduled_special_posts jadvali ustunlari mos emas.")
+
+                return self._stats_from_connection(conn)
+        except sqlite3.DatabaseError as exc:
+            raise ValueError(f"SQLite bazani ochishda xatolik: {exc}") from exc
+
+    def restore_from_backup(self, uploaded_path: Path) -> Dict[str, Any]:
+        """Validate uploaded .db file, create a pre-import safety backup, and restore atomically."""
+        self.validate_sqlite_backup_file(uploaded_path)
+
+        tz = timezone(timedelta(hours=5))
+        stamp = datetime.now(tz).strftime("%Y-%m-%d_%H-%M-%S")
+        safety_path: Optional[Path] = None
+        if self.db_path.exists() and self.db_path.stat().st_size > 0:
+            safety_dir = self.db_path.parent / "backups"
+            safety_dir.mkdir(parents=True, exist_ok=True)
+            safety_path = safety_dir / f"safety_before_import_{stamp}.db"
+            self.create_backup(safety_path)
+
+        with closing(sqlite3.connect(str(uploaded_path))) as src_conn:
+            src_conn.execute("PRAGMA busy_timeout = 5000;")
+            with closing(sqlite3.connect(str(self.db_path))) as dst_conn:
+                dst_conn.execute("PRAGMA busy_timeout = 5000;")
+                src_conn.backup(dst_conn)
+                dst_conn.commit()
+                try:
+                    dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                except sqlite3.DatabaseError:
+                    pass
+
+        self.init_db()
+        return {
+            "safety_backup_path": str(safety_path) if safety_path else None,
+            "stats": self.get_backup_stats(),
+        }

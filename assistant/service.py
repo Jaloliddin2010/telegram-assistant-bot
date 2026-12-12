@@ -581,6 +581,8 @@ class Assistant:
             "/special - Dekabr 2026 (23:00 avto-post) 11 ta maxsus post rejasi\n"
             "/preview_special - Dekabr maxsus postini oldindan ko'rish (qo'lda)\n"
             "/queue - Har kungi 22:22 (30 kunlik) reja\n"
+            "/export_db - SQLite bazani (.db) zaxira yuklab olish\n"
+            "/import_db - .db fayldan bazani tiklash\n"
             "/setchannel <@kanal> - Kanalni ulash\n"
             "/post <mavzu> - Kanalga post chiqarish\n"
             "/preview_post <mavzu> - Postni ko'rib chiqib chiqarish\n"

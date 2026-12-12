@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import html
 import logging
+import shutil
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
@@ -13,6 +16,7 @@ from aiogram.types import (
     BufferedInputFile,
     BusinessConnection,
     CallbackQuery,
+    FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     LinkPreviewOptions,
@@ -148,7 +152,9 @@ def build_router(
             f"• <code>/dry_run</code> — Postni xatosizligini tekshirish (test)\n"
             f"• <code>/post_day &lt;1-30&gt;</code> — Aniq kun postini ko'rish/chiqarish\n"
             f"• <code>/reset_queue</code> — 30 kunlik rejani 1-kundan qayta tiklash\n\n"
-            f"<b>Qo'shimcha buyruqlar:</b>\n"
+            f"<b>Qo'shimcha va zaxira buyruqlar:</b>\n"
+            f"• <code>/export_db</code> — SQLite bazani (.db) zaxira yuklab olish\n"
+            f"• <code>/import_db</code> — .db fayldan bazani tiklash\n"
             f"• <code>/setchannel &lt;@kanal&gt;</code> — Kanalni ulash\n"
             f"• <code>/preview_post &lt;mavzu&gt;</code> — Bir martalik mavzuni ko'rib chiqish\n"
             f"• <code>/setleads &lt;on/off&gt;</code> — CRM bildirishnomalarini boshqarish",
@@ -996,6 +1002,108 @@ def build_router(
                 except Exception:
                     pass
             await callback.answer("Bekor qilindi.")
+
+    # 4e. Database Backup & Restore Commands (/export_db, /import_db) — Owner Only
+    async def _process_db_import(message: Message, bot: Any, document: Any) -> None:
+        raw_name = Path(getattr(document, "file_name", None) or "uploaded.db").name
+        if not raw_name.lower().endswith((".db", ".sqlite", ".sqlite3")):
+            await message.answer(
+                "❌ <b>Noto‘g‘ri fayl turi!</b> Faqat <code>.db</code> (SQLite) faylini yuboring.",
+                parse_mode="HTML",
+            )
+            return
+
+        wait_msg = await message.answer("⏳ <i>SQLite baza tekshirilmoqda va tiklanmoqda...</i>", parse_mode="HTML")
+        tmp_dir = Path(tempfile.mkdtemp(prefix="db_import_"))
+        tmp_upload = tmp_dir / raw_name
+        try:
+            await bot.download(document, destination=tmp_upload)
+            result = db.restore_from_backup(tmp_upload)
+            stats = result["stats"]
+            safety_path = result.get("safety_backup_path")
+            safety_name = Path(safety_path).name if safety_path else "Mavjud emas"
+            reply_html = (
+                f"✅ <b>Baza muvaffaqiyatli tiklandi!</b>\n\n"
+                f"📄 <b>Fayl:</b> <code>{html.escape(raw_name)}</code>\n"
+                f"📊 <b>content_queue (22:22):</b> ✅ {stats['cq_published']} | ⏳ {stats['cq_pending']} | Jami: {stats['cq_total']}\n"
+                f"📅 <b>scheduled_special_posts (23:00):</b> ✅ {stats['sp_sent']} | ⏳ {stats['sp_pending']} | Jami: {stats['sp_total']}\n"
+                f"🛡 <b>Oldingi baza zaxirasi:</b> <code>{html.escape(safety_name)}</code>"
+            )
+        except Exception as exc:
+            err_safe = html.escape(str(exc))
+            logger.warning(f"Database import failed: {exc}")
+            reply_html = (
+                f"❌ <b>Bazani tiklab bo‘lmadi:</b>\n<code>{err_safe}</code>\n\n"
+                f"<i>Joriy baza o‘zgarishsiz qoldirildi.</i>"
+            )
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        try:
+            await wait_msg.edit_text(reply_html, parse_mode="HTML")
+        except Exception:
+            await message.answer(reply_html, parse_mode="HTML")
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("export_db"))
+    async def cmd_export_db(message: Message) -> None:
+        tz_tashkent = timezone(timedelta(hours=5))
+        now_dt = datetime.now(tz_tashkent)
+        backup_name = f"backup_content_queue_{now_dt.strftime('%Y-%m-%d_%H-%M')}.db"
+        tmp_dir = Path(tempfile.mkdtemp(prefix="db_export_"))
+        tmp_backup = tmp_dir / backup_name
+
+        try:
+            db.create_backup(tmp_backup)
+            stats = db.get_backup_stats()
+            size_bytes = tmp_backup.stat().st_size
+            size_kb = size_bytes / 1024.0
+            caption = (
+                f"💾 <b>SQLite Baza Zaxira Nusxasi</b>\n\n"
+                f"🕒 <b>Vaqt:</b> <code>{now_dt.strftime('%Y-%m-%d %H:%M:%S')} (+05)</code>\n"
+                f"📦 <b>Hajm:</b> <code>{size_kb:.1f} KB ({size_bytes} bayt)</code>\n\n"
+                f"📊 <b>content_queue (22:22):</b>\n"
+                f"• Bajarilgan: <b>{stats['cq_published']}</b> | Kutilayotgan: <b>{stats['cq_pending']}</b> | Jami: <b>{stats['cq_total']}</b>\n\n"
+                f"📅 <b>scheduled_special_posts (23:00):</b>\n"
+                f"• Yuborilgan: <b>{stats['sp_sent']}</b> | Kutilayotgan: <b>{stats['sp_pending']}</b> | Jami: <b>{stats['sp_total']}</b>\n\n"
+                f"<i>Yangi serverda tiklash uchun ushbu faylni <code>/import_db</code> izohi bilan yuboring.</i>"
+            )
+            await message.answer_document(
+                document=FSInputFile(tmp_backup, filename=backup_name),
+                caption=caption,
+                parse_mode="HTML",
+            )
+        except Exception as exc:
+            logger.error(f"Database export failed: {exc}")
+            await message.answer(
+                f"❌ <b>Bazani eksport qilishda xatolik:</b> <code>{html.escape(str(exc))}</code>",
+                parse_mode="HTML",
+            )
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("import_db"))
+    async def cmd_import_db(message: Message, bot: Any) -> None:
+        doc = message.document
+        if not doc and message.reply_to_message:
+            doc = message.reply_to_message.document
+
+        if not doc:
+            await message.answer(
+                "📥 <b>SQLite bazani tiklash:</b>\n\n"
+                "1. <code>.db</code> faylni yuborib, izohiga (caption) <code>/import_db</code> deb yozing;\n"
+                "2. Yoki avval <code>.db</code> faylni yuboring va unga <code>/import_db</code> deb reply qiling.",
+                parse_mode="HTML",
+            )
+            return
+
+        await _process_db_import(message, bot, doc)
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, F.document, F.reply_to_message)
+    async def handle_import_db_document_reply(message: Message, bot: Any) -> None:
+        replied = message.reply_to_message
+        replied_text = (replied.text or replied.caption or "").strip().lower() if replied else ""
+        if "/import_db" in replied_text and message.document:
+            await _process_db_import(message, bot, message.document)
 
     # 5. Callback query handler for post actions
     @router.callback_query(F.data.startswith("post:"))
