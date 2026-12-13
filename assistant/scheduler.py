@@ -1,15 +1,18 @@
 """Automated daily scheduler for Telegram channel posts.
 
-Supports two independent Asia/Tashkent (+05) pipelines in APScheduler:
-1. Daily 22:22 pipeline pulling from `content_queue` (30-day queue, direct publish).
+Supports two independent Asia/Tashkent (+05) pipelines in APScheduler sharing
+one unified @Jumanazarov_Coder brand style, New Uzbek Latin alphabet enforcement,
+practical code blocks, and >= 5 emojis:
+1. Daily 20:00 pipeline pulling from `content_queue` (30-day queue, AI-generated or
+   curated fallback from the next pending day without resetting progress).
 2. Special December 2026 23:00 pipeline pulling from `scheduled_special_posts`
-   (11 specific dates, duplicate-guarded via SQLite atomic claims, directly
-   published to @Jumanazarov_Coder without approval prompts, followed by a short
-   status notification to the owner).
+   (11 specific dates, duplicate-guarded via SQLite atomic claims, published
+   directly to @Jumanazarov_Coder without approval prompts).
 """
 
 from __future__ import annotations
 
+import inspect
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
@@ -19,7 +22,10 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from assistant.db import ContentQueueDB
-from assistant.html_formatter import validate_and_format_html, validate_special_post_html
+from assistant.html_formatter import (
+    to_new_uzbek_alphabet,
+    validate_unified_brand_post,
+)
 
 logger = logging.getLogger("scheduler")
 
@@ -53,17 +59,17 @@ def build_special_hitl_keyboard(target_date: str) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="✅ Kanalga chiqarish",
+                    text="✅ Kanalga çiqariş",
                     callback_data=f"special:pub:{target_date}",
                 ),
                 InlineKeyboardButton(
-                    text="🔄 Qayta yozish",
+                    text="🔄 Qayta yoziş",
                     callback_data=f"special:regen:{target_date}",
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    text="❌ Bekor qilish",
+                    text="❌ Bekor qiliş",
                     callback_data=f"special:skip:{target_date}",
                 ),
             ],
@@ -72,7 +78,7 @@ def build_special_hitl_keyboard(target_date: str) -> InlineKeyboardMarkup:
 
 
 class DailyChannelScheduler:
-    """Manages both daily 22:22 and December 2026 23:00 automatic channel publishing pipelines."""
+    """Manages both daily 20:00 and December 2026 23:00 automatic channel publishing pipelines."""
 
     def __init__(self, bot: Any, assistant: Any, owner_id: int, db: Optional[ContentQueueDB] = None):
         self.bot = bot
@@ -86,28 +92,87 @@ class DailyChannelScheduler:
         chan = getattr(getattr(self.assistant, "channel_store", None), "channel_id", None)
         return chan or DEFAULT_SPECIAL_CHANNEL
 
-    async def publish_next(self, dry_run: bool = False) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
-        """Publishes or dry-runs the next pending post from the 22:22 daily queue."""
+    async def _generate_unified_post(
+        self,
+        *,
+        topic: str,
+        fallback_raw: str,
+        post_type: str = "code",
+        target_date: str = "",
+        category: str = "",
+        use_ai: bool = True,
+    ) -> Tuple[str, str]:
+        """Generate and validate a post in the unified @Jumanazarov_Coder style with safe fallback."""
+        clean_topic = to_new_uzbek_alphabet(topic)
+        raw_ai: Any = None
+
+        if use_ai:
+            try:
+                if target_date and hasattr(self.assistant, "generate_special_channel_post"):
+                    res = self.assistant.generate_special_channel_post(
+                        topic=clean_topic,
+                        post_type=post_type,
+                        target_date=target_date,
+                    )
+                    if inspect.isawaitable(res):
+                        raw_ai = await res
+                elif hasattr(self.assistant, "generate_channel_post"):
+                    res = self.assistant.generate_channel_post(clean_topic)
+                    if inspect.isawaitable(res):
+                        raw_ai = await res
+
+                if isinstance(raw_ai, str) and raw_ai.strip():
+                    is_valid, formatted_ai, issues = validate_unified_brand_post(
+                        raw_ai,
+                        post_type=post_type,
+                        require_code_block=True,
+                        min_emojis=5,
+                    )
+                    if is_valid:
+                        return formatted_ai, "gemini"
+                    logger.warning(
+                        f"AI draft failed unified validation ({issues}), using curated fallback."
+                    )
+            except Exception as exc:
+                logger.warning(f"AI generation error ({exc}), using curated fallback.")
+
+        _, fallback_html, _ = validate_unified_brand_post(
+            fallback_raw,
+            post_type=post_type,
+            require_code_block=True,
+            min_emojis=5,
+        )
+        return fallback_html, "fallback"
+
+    async def publish_next(
+        self,
+        dry_run: bool = False,
+        *,
+        use_ai: bool = True,
+    ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+        """Publishes or dry-runs the next pending post from the 20:00 daily queue."""
         post = self.db.get_next_pending()
         if not post:
-            msg = "⚠️ Navbatda e'lon qilinmagan post qolmadi (barcha 30 ta post chiqarilgan)."
+            msg = "⚠️ Navbatda eʼlon qilinmagan post qolmadi (barça 30 ta post çiqarilgan)."
             logger.warning(msg)
             return False, msg, None
 
         day_number = post["day_number"]
         category = post["category"]
-        topic = post["topic"]
+        topic = to_new_uzbek_alphabet(post["topic"])
         raw_content = post["content_html"]
 
-        is_valid, final_html, issues = validate_and_format_html(raw_content)
-        if not is_valid:
-            err_msg = f"HTML formatlash xatoliklari: {', '.join(issues)}"
-            logger.error(f"Post #{day_number} invalid HTML: {err_msg}")
-            if not dry_run:
-                self.db.mark_failed(day_number, err_msg)
-            return False, err_msg, post
-
         if dry_run:
+            is_valid, final_html, issues = validate_unified_brand_post(
+                raw_content,
+                post_type="code",
+                require_code_block=True,
+                min_emojis=5,
+            )
+            if not is_valid:
+                err_msg = f"HTML formatlaş xatoliklari: {', '.join(issues)}"
+                logger.error(f"Post #{day_number} invalid HTML: {err_msg}")
+                return False, err_msg, post
             logger.info(f"[DRY-RUN] Post #{day_number} is valid and ready to publish.")
             return True, f"[DRY-RUN] Post #{day_number} tayyor", {
                 "day_number": day_number,
@@ -116,14 +181,22 @@ class DailyChannelScheduler:
                 "html": final_html,
             }
 
-        chan = self.assistant.channel_store.channel_id
+        chan = getattr(getattr(self.assistant, "channel_store", None), "channel_id", None)
         if not chan:
             err_msg = "⚠️ Kanal ulanmagan! Avval /setchannel orqali kanalni ulang."
             logger.error(err_msg)
             return False, err_msg, post
 
+        final_html, source = await self._generate_unified_post(
+            topic=topic,
+            fallback_raw=raw_content,
+            post_type="code",
+            category=category,
+            use_ai=use_ai,
+        )
+
         try:
-            await self.bot.send_message(
+            sent_msg = await self.bot.send_message(
                 chat_id=chan,
                 text=final_html,
                 parse_mode="HTML",
@@ -131,14 +204,22 @@ class DailyChannelScheduler:
             )
 
             self.db.mark_published(day_number)
-            logger.info(f"✅ Post #{day_number} successfully published to channel {chan} at 22:22 Tashkent time.")
+            post_link = _build_channel_post_link(sent_msg, chan)
+            logger.info(
+                f"✅ Post #{day_number} ({source}) successfully published to channel {chan} at 20:00 Tashkent time."
+            )
 
+            link_line = (
+                f'🔗 <b>Havola:</b> <a href="{post_link}">Kanaldagi postni oçiş</a>\n\n'
+                if post_link
+                else "\n"
+            )
             try:
                 await self.bot.send_message(
                     chat_id=self.owner_id,
                     text=(
-                        f"🚀 <b>Post #{day_number} kanalga muvaffaqiyatli chiqarildi! (22:22)</b>\n"
-                        f"📌 <i>{topic}</i>\n\n{final_html}"
+                        f"🚀 <b>Post #{day_number} kanalga muvaffaqiyatli çiqarildi! (20:00 | {source})</b>\n"
+                        f"📌 <i>{topic}</i>\n{link_line}{final_html}"
                     ),
                     parse_mode="HTML",
                     link_preview_options=LinkPreviewOptions(is_disabled=True),
@@ -146,7 +227,13 @@ class DailyChannelScheduler:
             except Exception as e_notify:
                 logger.warning(f"Failed to notify owner about published post: {e_notify}")
 
-            return True, f"✅ Post #{day_number} kanalga muvaffaqiyatli chiqarildi!", post
+            return True, f"✅ Post #{day_number} kanalga muvaffaqiyatli çiqarildi!", {
+                **post,
+                "topic": topic,
+                "html": final_html,
+                "source": source,
+                "post_link": post_link,
+            }
 
         except Exception as e_pub:
             err_text = str(e_pub)
@@ -156,7 +243,7 @@ class DailyChannelScheduler:
             try:
                 await self.bot.send_message(
                     chat_id=self.owner_id,
-                    text=f"❌ <b>22:22 postini #{day_number} chiqarishda xatolik yuz berdi:</b>\n<code>{err_text}</code>",
+                    text=f"❌ <b>20:00 postini #{day_number} çiqarişda xatolik yuz berdi:</b>\n<code>{err_text}</code>",
                     parse_mode="HTML",
                 )
             except Exception:
@@ -170,31 +257,14 @@ class DailyChannelScheduler:
         *,
         use_ai: bool = True,
     ) -> Tuple[str, str]:
-        """Generate and validate a December 2026 special post, falling back cleanly if AI fails."""
-        post_type = post["post_type"]
-        topic = post["topic"]
-        target_date = post["target_date"]
-
-        if use_ai and hasattr(self.assistant, "generate_special_channel_post"):
-            try:
-                raw_ai = await self.assistant.generate_special_channel_post(
-                    topic=topic,
-                    post_type=post_type,
-                    target_date=target_date,
-                )
-                is_valid, formatted_ai, issues = validate_special_post_html(raw_ai, post_type=post_type)
-                if is_valid:
-                    return formatted_ai, "gemini"
-                logger.warning(
-                    f"AI draft for {target_date} failed validation ({issues}), using curated fallback."
-                )
-            except Exception as exc:
-                logger.warning(
-                    f"AI generation error for {target_date} ({exc}), using curated fallback."
-                )
-
-        _, fallback_html, _ = validate_special_post_html(post["fallback_html"], post_type=post_type)
-        return fallback_html, "fallback"
+        """Generate and validate a December 2026 special post in unified brand style."""
+        return await self._generate_unified_post(
+            topic=post["topic"],
+            fallback_raw=post["fallback_html"],
+            post_type=post["post_type"],
+            target_date=post["target_date"],
+            use_ai=use_ai,
+        )
 
     async def _publish_special_to_channel(
         self,
@@ -207,23 +277,28 @@ class DailyChannelScheduler:
         """Atomically publish a validated special post directly to the channel."""
         post = self.db.get_special_post_by_date(target_date)
         if not post:
-            return False, f"❌ {target_date} sanasi uchun rejalashtirilgan post topilmadi.", None
+            return False, f"❌ {target_date} sanasi uçun rejalaştirilgan post topilmadi.", None
 
         send_claimed = self.db.claim_special_post_for_send(target_date)
         if not send_claimed:
-            return False, f"⚠️ {target_date} posti allaqachon kanalga chiqarilgan!", post
+            return False, f"⚠️ {target_date} posti allaqaçon kanalga çiqarilgan!", post
 
-        is_valid, final_html, _ = validate_special_post_html(
+        is_valid, final_html, _ = validate_unified_brand_post(
             candidate_html,
             post_type=send_claimed["post_type"],
+            require_code_block=True,
+            min_emojis=5,
         )
         if not is_valid:
-            _, final_html, _ = validate_special_post_html(
+            _, final_html, _ = validate_unified_brand_post(
                 send_claimed["fallback_html"],
                 post_type=send_claimed["post_type"],
+                require_code_block=True,
+                min_emojis=5,
             )
 
         chan = self._resolve_special_channel()
+        topic_clean = to_new_uzbek_alphabet(send_claimed["topic"])
         try:
             sent_msg = await self.bot.send_message(
                 chat_id=chan,
@@ -238,17 +313,17 @@ class DailyChannelScheduler:
 
             if notify_owner:
                 type_label = (
-                    "Kodli post (Python)" if send_claimed["post_type"] == "code" else "Muhandislik maqolasi"
+                    "Kodli post (Python)" if send_claimed["post_type"] == "code" else "Muhandislik maqolasi + kod"
                 )
                 link_line = (
-                    f'🔗 <b>Havola:</b> <a href="{post_link}">Kanaldagi postni ochish</a>'
+                    f'🔗 <b>Havola:</b> <a href="{post_link}">Kanaldagi postni oçiş</a>'
                     if post_link
                     else f"📢 <b>Kanal:</b> <code>{chan}</code>"
                 )
                 notify_text = (
                     f"🚀 <b>23:00 Maxsus post kanalga avtomatik joylandi!</b>\n"
                     f"📅 <b>Sana:</b> <code>{target_date}</code> | 🏷 <b>Tur:</b> <i>{type_label}</i>\n"
-                    f"📌 <b>Mavzu:</b> <i>{send_claimed['topic']}</i>\n"
+                    f"📌 <b>Mavzu:</b> <i>{topic_clean}</i>\n"
                     f"📊 <b>Holat:</b> <code>sent</code> (<code>is_sent=1</code>) | ⚙️ <b>Manba:</b> <code>{source}</code>\n"
                     f"{link_line}"
                 )
@@ -262,10 +337,10 @@ class DailyChannelScheduler:
                 except Exception as exc_notify:
                     logger.warning(f"Failed to notify owner after special post publish: {exc_notify}")
 
-            return True, f"✅ {target_date} posti kanalga muvaffaqiyatli chiqarildi!", {
+            return True, f"✅ {target_date} posti kanalga muvaffaqiyatli çiqarildi!", {
                 "target_date": target_date,
                 "post_type": send_claimed["post_type"],
-                "topic": send_claimed["topic"],
+                "topic": topic_clean,
                 "html": final_html,
                 "source": source,
                 "post_link": post_link,
@@ -280,14 +355,14 @@ class DailyChannelScheduler:
                     await self.bot.send_message(
                         chat_id=self.owner_id,
                         text=(
-                            f"❌ <b>23:00 ({target_date}) postini kanalga joylashda xatolik:</b>\n"
+                            f"❌ <b>23:00 ({target_date}) postini kanalga joylaşda xatolik:</b>\n"
                             f"<code>{err_text}</code>"
                         ),
                         parse_mode="HTML",
                     )
                 except Exception:
                     pass
-            return False, f"Kanalga yuborishda xatolik: {err_text}", send_claimed
+            return False, f"Kanalga yuborişda xatolik: {err_text}", send_claimed
 
     async def trigger_special_post(
         self,
@@ -300,13 +375,16 @@ class DailyChannelScheduler:
         today_str = target_date or datetime.now(TZ_TASHKENT).strftime("%Y-%m-%d")
         post = self.db.get_special_post_by_date(today_str)
         if not post:
-            return False, f"Bugun ({today_str}) uchun 23:00 maxsus posti rejalashtirilmagan.", None
+            return False, f"Bugun ({today_str}) uçun 23:00 maxsus posti rejalaştirilmagan.", None
 
+        topic_clean = to_new_uzbek_alphabet(post["topic"])
         if dry_run:
             candidate = post.get("draft_html") or post["fallback_html"]
-            is_valid, final_html, issues = validate_special_post_html(
+            is_valid, final_html, issues = validate_unified_brand_post(
                 candidate,
                 post_type=post["post_type"],
+                require_code_block=True,
+                min_emojis=5,
             )
             msg = (
                 f"[DRY-RUN] {today_str} ({post['post_type']}) tayyor"
@@ -316,7 +394,7 @@ class DailyChannelScheduler:
             return is_valid, msg, {
                 "target_date": today_str,
                 "post_type": post["post_type"],
-                "topic": post["topic"],
+                "topic": topic_clean,
                 "status": post["status"],
                 "html": final_html,
                 "issues": issues,
@@ -326,7 +404,7 @@ class DailyChannelScheduler:
         claimed = self.db.claim_special_post_for_generation(today_str)
         if not claimed:
             msg = (
-                f"⏭ Dublikat bloklandi: {today_str} uchun post allaqachon generatsiya qilingan "
+                f"⏭ Dublikat bloklandi: {today_str} uçun post allaqaçon generatsiya qilingan "
                 f"yoki kanalga yuborilgan (holat: {post.get('status')})."
             )
             logger.info(msg)
@@ -349,7 +427,7 @@ class DailyChannelScheduler:
         """Publish an existing/manual special post draft to the channel (manual /preview_special action)."""
         post = self.db.get_special_post_by_date(target_date)
         if not post:
-            return False, f"❌ {target_date} sanasi uchun rejalashtirilgan post topilmadi.", None
+            return False, f"❌ {target_date} sanasi uçun rejalaştirilgan post topilmadi.", None
 
         candidate = post.get("draft_html") or post["fallback_html"]
         return await self._publish_special_to_channel(
@@ -360,31 +438,31 @@ class DailyChannelScheduler:
         )
 
     async def _daily_job(self) -> None:
-        """Triggered daily at 22:22 Asia/Tashkent by APScheduler."""
-        logger.info("⏰ 22:22 Asia/Tashkent job triggered! Publishing next queue post...")
-        await self.publish_next(dry_run=False)
+        """Triggered daily at 20:00 Asia/Tashkent by APScheduler."""
+        logger.info("⏰ 20:00 Asia/Tashkent job triggered! Publishing next queue post...")
+        await self.publish_next(dry_run=False, use_ai=True)
 
     async def _special_december_job(self) -> None:
         """Triggered daily at 23:00 Asia/Tashkent; generates and directly publishes on the 11 Dec 2026 dates."""
         today_str = datetime.now(TZ_TASHKENT).strftime("%Y-%m-%d")
         logger.info(f"⏰ 23:00 Asia/Tashkent check running for {today_str}...")
-        await self.trigger_special_post(target_date=today_str, dry_run=False)
+        await self.trigger_special_post(target_date=today_str, dry_run=False, use_ai=True)
 
     def start(self) -> None:
-        """Start APScheduler with daily 22:22 and December 23:00 Tashkent cron triggers."""
+        """Start APScheduler with daily 20:00 and December 23:00 Tashkent cron triggers."""
         if self._is_running:
             return
 
-        # 1. Existing daily 22:22 queue publisher
+        # 1. Daily 20:00 Asia/Tashkent queue publisher
         self.scheduler.add_job(
             self._daily_job,
-            trigger=CronTrigger(hour=22, minute=22, second=0, timezone=TIMEZONE_NAME),
-            id="daily_channel_post_2222",
+            trigger=CronTrigger(hour=20, minute=0, second=0, timezone=TIMEZONE_NAME),
+            id="daily_channel_post_2000",
             replace_existing=True,
             misfire_grace_time=3600,
         )
 
-        # 2. December 2026 23:00 autonomous publisher (runs only on matching scheduled_special_posts dates)
+        # 2. December 2026 23:00 autonomous publisher
         self.scheduler.add_job(
             self._special_december_job,
             trigger=CronTrigger(hour=23, minute=0, second=0, timezone=TIMEZONE_NAME),
@@ -396,7 +474,7 @@ class DailyChannelScheduler:
         self.scheduler.start()
         self._is_running = True
         logger.info(
-            "📅 DailyChannelScheduler started: 22:22 daily queue + 23:00 Dec 2026 auto-publish schedule (Asia/Tashkent)."
+            "📅 DailyChannelScheduler started: 20:00 daily queue + 23:00 Dec 2026 auto-publish schedule (Asia/Tashkent)."
         )
 
     def shutdown(self) -> None:

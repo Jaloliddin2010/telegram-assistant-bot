@@ -251,12 +251,18 @@ class Assistant:
                 pass
         return read_profile(self.settings.profile_path)
 
-    async def generate_channel_post(self, topic: str) -> str:
-        """Generate a Telegram channel post using Gemini in Jumanazarov | AI & Engineering style."""
+    async def generate_channel_post(self, topic: str, category: str = "") -> str:
+        """Generate a Telegram channel post using the unified @Jumanazarov_Coder brand style."""
         profile = read_profile(self.settings.profile_path)
         rules = self.read_channel_rules()
         now_str = datetime.fromtimestamp(self.clock()).strftime("%Y-%m-%d %H:%M:%S")
-        sys_p, usr_p = build_channel_post_prompt(profile, topic, now_str, channel_rules=rules)
+        sys_p, usr_p = build_channel_post_prompt(
+            profile,
+            topic,
+            now_str,
+            channel_rules=rules,
+            category=category,
+        )
         return await self.generator.generate(sys_p, usr_p)
 
     async def generate_special_channel_post(
@@ -580,7 +586,7 @@ class Assistant:
             "/channel - Kanal sozlamalari va holati\n"
             "/special - Dekabr 2026 (23:00 avto-post) 11 ta maxsus post rejasi\n"
             "/preview_special - Dekabr maxsus postini oldindan ko'rish (qo'lda)\n"
-            "/queue - Har kungi 22:22 (30 kunlik) reja\n"
+            "/queue - Har kungi 20:00 (30 kunlik) reja\n"
             "/export_db - SQLite bazani (.db) zaxira yuklab olish\n"
             "/import_db - .db fayldan bazani tiklash\n"
             "/setchannel <@kanal> - Kanalni ulash\n"

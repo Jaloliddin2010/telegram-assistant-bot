@@ -1,8 +1,10 @@
-"""HTML Formatter and Validator for Telegram Posts.
+"""HTML Formatter, New Uzbek Latin Alphabet Enforcer, and Validator for Telegram Posts.
 
 Ensures strict Telegram HTML compliance, converts residual Markdown,
-preserves one-click copyable Python code blocks (<pre><code class="language-python">),
-escapes code characters via html.escape(), validates tag balance, and appends channel footers.
+preserves one-click copyable code blocks (<pre><code class="language-python"> / bash / etc.),
+escapes code characters via html.escape(), enforces New Uzbek Latin orthography
+(Ö ö, Ğ ğ, Ş ş, Ç ç, ʼ) with no legacy o‘/g‘/sh/ch/Cyrillic, requires >= 5 emojis,
+and guarantees the unified @Jumanazarov_Coder footer.
 """
 
 from __future__ import annotations
@@ -13,34 +15,86 @@ from typing import List, Tuple
 
 ALLOWED_TAGS = {"b", "i", "code", "pre", "blockquote", "a", "s", "u"}
 
-FOOTER_HTML = (
-    '📩 Aloqa: TG: @ltzz_999 | 💻 Kodlar: '
-    '<a href="https://github.com/jumanazarov-coder">GitHub</a>'
-)
-
 SPECIAL_HASHTAGS = "#ai_engineering #python #build_in_public"
 SPECIAL_FOOTER_HTML = (
     '📩 Aloqa: @ltzz_999 | 💻 GitHub: '
     '<a href="https://github.com/jumanazarov-coder">github.com/jumanazarov-coder</a>'
 )
+# Keep FOOTER_HTML equal to the unified brand footer so both 20:00 and 23:00 share one style
+FOOTER_HTML = SPECIAL_FOOTER_HTML
 
 BANNED_FICTION_PATTERNS = [
     re.compile(r"yevropa\s+(ittifoqi\s+)?qonun", re.IGNORECASE),
     re.compile(r"\beu\s+ai\s+act\b", re.IGNORECASE),
-    re.compile(r"kecha\s+(katta\s+)?korporatsiya", re.IGNORECASE),
-    re.compile(r"millionlab\s+foydalanuvchi(ga|lar)", re.IGNORECASE),
+    re.compile(r"ke[cçş]a\s+(katta\s+)?korporatsiya", re.IGNORECASE),
+    re.compile(r"\bmen\s+ke[cç]a\b", re.IGNORECASE),
+    re.compile(r"millionlab\s+foydalanuv[cç]", re.IGNORECASE),
 ]
 
+ENGLISH_TECH_KEEP_WORDS = {
+    "approach", "architect", "architecture", "architectural", "async", "asynchronous",
+    "attach", "attached", "bash", "batch", "batches", "benchmark", "benchmarks",
+    "branch", "branches", "branching", "cache", "cached", "caches", "caching",
+    "catch", "catching", "channel", "channels", "chat", "chatbot", "chatbots", "chats",
+    "check", "checker", "checklist", "checklists", "checkout", "checks", "chrome",
+    "chunk", "chunked", "chunking", "chunks", "crash", "crashed", "crashes", "crashing",
+    "dash", "dashboard", "dashboards", "dispatch", "dispatcher", "docker", "each",
+    "english", "epoch", "exception", "fetch", "fetched", "fetches", "fetching",
+    "fish", "flash", "flush", "fresh", "hash", "hashed", "hashes", "hashing",
+    "healthcheck", "langchain", "launch", "localhost", "machine", "machines", "match",
+    "matched", "matcher", "matches", "matching", "mesh", "patch", "patched", "patches",
+    "path", "powershell", "push", "pushed", "pushes", "pushing", "pytorch", "refresh", "research",
+    "rich", "scheduler", "schedulers", "scheduling", "schema", "schemas", "scratch",
+    "search", "searched", "searches", "searching", "session", "share", "shared",
+    "shell", "short", "should", "show", "shutdown", "ssh", "stash", "switch",
+    "switches", "switching", "sync", "tech", "technical", "technology", "torch",
+    "touch", "watch", "watcher", "webhook", "webhooks", "which", "zsh",
+}
+
 _HTML_CODE_BLOCK_RE = re.compile(
-    r"<pre>\s*<code(?:\s+class=[\"'][^\"']*[\"'])?>(.*?)</code>\s*</pre>|<pre>(.*?)</pre>",
+    r"<pre>\s*<code(?:\s+class=[\"']language-([a-zA-Z0-9_-]+)[\"'])?>(.*?)</code>\s*</pre>|<pre>(.*?)</pre>",
     re.DOTALL | re.IGNORECASE,
 )
 _FENCED_CODE_BLOCK_RE = re.compile(
-    r"```(?:python|py)?[ \t]*\r?\n(.*?)```",
+    r"```([a-zA-Z0-9_-]*)[ \t]*\r?\n(.*?)```",
     re.DOTALL | re.IGNORECASE,
 )
+_INLINE_CODE_RE = re.compile(r"<code(?:\s+[^>]*)?>.*?</code>", re.DOTALL | re.IGNORECASE)
 _ENTITY_CHECK_RE = re.compile(r"&(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);")
 _RAW_AMP_RE = re.compile(r"&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)")
+
+_EMOJI_RE = re.compile(
+    "["
+    "\U0001F300-\U0001FAFF"
+    "\u2600-\u27BF"
+    "\u23E9-\u23FA"
+    "\u231A-\u231B"
+    "]",
+    flags=re.UNICODE,
+)
+
+_CYRILLIC_TO_LATIN = {
+    "А": "A", "а": "a", "Б": "B", "б": "b", "Д": "D", "д": "d",
+    "Е": "E", "е": "e", "Ф": "F", "ф": "f", "Г": "G", "г": "g",
+    "Ғ": "Ğ", "ғ": "ğ", "Ҳ": "H", "ҳ": "h", "И": "I", "и": "i",
+    "Ж": "J", "ж": "j", "К": "K", "к": "k", "Қ": "Q", "қ": "q",
+    "Л": "L", "л": "l", "М": "M", "м": "m", "Н": "N", "н": "n",
+    "О": "O", "о": "o", "Ў": "Ö", "ў": "ö", "П": "P", "п": "p",
+    "Р": "R", "р": "r", "С": "S", "с": "s", "Ш": "Ş", "ш": "ş",
+    "Ч": "Ç", "ч": "ç", "Т": "T", "т": "t", "У": "U", "у": "u",
+    "В": "V", "в": "v", "Х": "X", "х": "x", "Й": "Y", "й": "y",
+    "З": "Z", "з": "z", "Ъ": "ʼ", "ъ": "ʼ", "Э": "E", "э": "e",
+    "Ё": "Yo", "ё": "yo", "Ю": "Yu", "ю": "yu", "Я": "Ya", "я": "ya",
+    "Ц": "Ts", "ц": "ts", "Щ": "Ş", "щ": "ş", "Ь": "", "ь": "",
+    "Ы": "I", "ы": "i",
+}
+
+
+def count_emojis(text: str) -> int:
+    """Count visual emoji/sticker characters outside HTML tags and code blocks."""
+    prose = _strip_code_blocks(text or "")
+    prose = re.sub(r"<[^>]+>", "", prose)
+    return len(_EMOJI_RE.findall(prose))
 
 
 def _escape_code_inner(code: str, *, already_html: bool = False) -> str:
@@ -48,15 +102,29 @@ def _escape_code_inner(code: str, *, already_html: bool = False) -> str:
     clean_code = code.strip("\r\n")
     if not already_html or not _ENTITY_CHECK_RE.search(clean_code):
         return html.escape(clean_code, quote=False)
-    # Already contains valid entities: only escape stray unescaped &, <, >
     escaped = _RAW_AMP_RE.sub("&amp;", clean_code)
     return escaped.replace("<", "&lt;").replace(">", "&gt;")
 
 
-def format_python_code_block(code: str) -> str:
+def _normalize_code_lang(lang: str | None) -> str:
+    cleaned = (lang or "python").strip().lower()
+    if cleaned in ("", "py", "python3"):
+        return "python"
+    if cleaned == "sh":
+        return "bash"
+    return cleaned
+
+
+def format_code_block(code: str, language: str = "python") -> str:
     """Escape code with html.escape() and wrap in Telegram one-click copy HTML tags."""
     escaped = html.escape(code.strip("\r\n"), quote=False)
-    return f'<pre><code class="language-python">{escaped}</code></pre>'
+    lang_norm = _normalize_code_lang(language)
+    return f'<pre><code class="language-{lang_norm}">{escaped}</code></pre>'
+
+
+def format_python_code_block(code: str) -> str:
+    """Escape Python code with html.escape() and wrap in Telegram one-click copy HTML tags."""
+    return format_code_block(code, language="python")
 
 
 def _extract_code_blocks(
@@ -68,19 +136,21 @@ def _extract_code_blocks(
     blocks: List[str] = []
 
     def _replace_html(match: re.Match[str]) -> str:
-        inner = match.group(1) if match.group(1) is not None else (match.group(2) or "")
+        lang = _normalize_code_lang(match.group(1))
+        inner = match.group(2) if match.group(2) is not None else (match.group(3) or "")
         escaped_inner = _escape_code_inner(inner, already_html=True)
         idx = len(blocks)
-        blocks.append(f'<pre><code class="language-python">{escaped_inner}</code></pre>')
+        blocks.append(f'<pre><code class="language-{lang}">{escaped_inner}</code></pre>')
         return f"@@TG_CODE_BLOCK_{idx}@@"
 
     protected = _HTML_CODE_BLOCK_RE.sub(_replace_html, text)
 
     if include_fenced_markdown:
         def _replace_fenced(match: re.Match[str]) -> str:
-            inner = match.group(1) or ""
+            lang = _normalize_code_lang(match.group(1))
+            inner = match.group(2) or ""
             idx = len(blocks)
-            blocks.append(format_python_code_block(inner))
+            blocks.append(format_code_block(inner, language=lang))
             return f"@@TG_CODE_BLOCK_{idx}@@"
 
         protected = _FENCED_CODE_BLOCK_RE.sub(_replace_fenced, protected)
@@ -97,19 +167,140 @@ def _restore_code_blocks(text: str, blocks: List[str]) -> str:
 
 
 def _strip_code_blocks(text: str) -> str:
-    """Return prose outside <pre>...</pre> and <code>...</code> tags for residual markdown inspection."""
+    """Return prose outside <pre>...</pre> and <code>...</code> tags for inspection."""
     without_pre = _HTML_CODE_BLOCK_RE.sub("", text)
-    return re.sub(r"<code(?:\s+[^>]*)?>.*?</code>", "", without_pre, flags=re.DOTALL | re.IGNORECASE)
+    return _INLINE_CODE_RE.sub("", without_pre)
+
+
+def _should_keep_english_word(word: str) -> bool:
+    """Return True if token is an English technical identifier whose sh/ch should stay intact."""
+    low = word.lower()
+    if low in ENGLISH_TECH_KEEP_WORDS:
+        return True
+    # Preserve CamelCase identifiers (must contain lowercase AND uppercase after index 0, e.g. FastAPI, ChatGPT)
+    if any(ch.islower() for ch in word) and any(ch.isupper() for ch in word[1:]):
+        return True
+    # Preserve English tech nouns with Uzbek agglutinative suffixes (e.g. branchda, webhooklar)
+    for suf in ("larda", "larga", "larni", "lari", "lar", "dan", "ning", "da", "ga", "ni"):
+        if low.endswith(suf) and len(low) - len(suf) >= 4:
+            if low[: -len(suf)] in ENGLISH_TECH_KEEP_WORDS:
+                return True
+    return False
+
+
+def _transliterate_uzbek_segment(segment: str) -> str:
+    """Convert Cyrillic, legacy o‘/g‘/sh/ch digraphs, and apostrophes to New Uzbek Latin."""
+    # 1. Transliterate any Cyrillic character
+    if re.search(r"[\u0400-\u04FF]", segment):
+        segment = "".join(_CYRILLIC_TO_LATIN.get(ch, ch) for ch in segment)
+
+    # 2. Convert o‘/g‘ (with any apostrophe/okina variant) -> ö / ğ
+    segment = re.sub(r"O[‘ʻ'’ʼ]", "Ö", segment)
+    segment = re.sub(r"o[‘ʻ'’ʼ]", "ö", segment)
+    segment = re.sub(r"G[‘ʻ'’ʼ]", "Ğ", segment)
+    segment = re.sub(r"g[‘ʻ'’ʼ]", "ğ", segment)
+
+    # 3. Convert remaining word-internal apostrophes -> ʼ (\u02bc)
+    segment = re.sub(
+        r"(?<=[A-Za-zÖöĞğŞşÇç])[‘ʻ'’](?=[A-Za-zÖöĞğŞşÇç])",
+        "ʼ",
+        segment,
+    )
+
+    # 4. Word-by-word sh -> ş and ch -> ç while preserving English tech terms
+    def _convert_word(match: re.Match[str]) -> str:
+        w = match.group(0)
+        if _should_keep_english_word(w):
+            return w
+        w = re.sub(r"SH(?=[A-ZÖĞŞÇ]|$)", "Ş", w)
+        w = re.sub(r"Sh", "Ş", w)
+        w = re.sub(r"sh", "ş", w)
+        w = re.sub(r"CH(?=[A-ZÖĞŞÇ]|$)", "Ç", w)
+        w = re.sub(r"Ch", "Ç", w)
+        w = re.sub(r"ch", "ç", w)
+        return w
+
+    return re.sub(r"[A-Za-zÖöĞğŞşÇç]+", _convert_word, segment)
+
+
+def to_new_uzbek_alphabet(text: str) -> str:
+    """Convert Uzbek prose into the New Uzbek Latin alphabet while protecting code, HTML tags, URLs, and @/# handles."""
+    if not text:
+        return ""
+
+    # Protect <pre>...</pre> and fenced ```...``` blocks first
+    protected, code_blocks = _extract_code_blocks(text, include_fenced_markdown=True)
+
+    # Protect inline <code>...</code>, `...`, HTML tags, URLs, @mentions, #hashtags
+    spans: List[str] = []
+
+    def _stash(match: re.Match[str]) -> str:
+        idx = len(spans)
+        spans.append(match.group(0))
+        return f"@@TG_PROTECT_{idx}@@"
+
+    protect_re = re.compile(
+        r"@@TG_CODE_BLOCK_\d+@@"
+        r"|<code(?:\s+[^>]*)?>.*?</code>"
+        r"|`[^`\n]+`"
+        r"|<[^>]+>"
+        r"|https?://[^\s<>\"']+"
+        r"|github\.com/[^\s<>\"']+"
+        r"|t\.me/[^\s<>\"']+"
+        r"|@[A-Za-z0-9_]+"
+        r"|#[A-Za-z0-9_]+",
+        re.DOTALL | re.IGNORECASE,
+    )
+    masked = protect_re.sub(_stash, protected)
+
+    # Split back on @@TG_PROTECT_idx@@ so placeholders are never mutated
+    parts = re.split(r"(@@TG_PROTECT_\d+@@)", masked)
+    converted_parts = [
+        p if p.startswith("@@TG_PROTECT_") else _transliterate_uzbek_segment(p)
+        for p in parts
+    ]
+    result = "".join(converted_parts)
+
+    for idx, orig in enumerate(spans):
+        result = result.replace(f"@@TG_PROTECT_{idx}@@", orig)
+
+    return _restore_code_blocks(result, code_blocks)
+
+
+def check_new_uzbek_alphabet_issues(text: str) -> List[str]:
+    """Inspect Uzbek prose for forbidden Cyrillic, legacy o‘/g‘/sh/ch, or ASCII internal apostrophes."""
+    issues: List[str] = []
+    prose = _strip_code_blocks(text or "")
+    prose = re.sub(r"<[^>]+>", "", prose)
+    prose = re.sub(r"https?://\S+|github\.com/\S+|t\.me/\S+|@[A-Za-z0-9_]+|#[A-Za-z0-9_]+", "", prose)
+
+    if re.search(r"[\u0400-\u04FF]", prose):
+        issues.append("Matnda kirill harflari topildi")
+
+    if re.search(r"[OoGg][‘ʻ'’]", prose):
+        issues.append("Matnda eski o‘/g‘ birikmasi topildi")
+
+    if re.search(r"(?<=[A-Za-zÖöĞğŞşÇç])[‘ʻ'’](?=[A-Za-zÖöĞğŞşÇç])", prose):
+        issues.append("Matnda 'ʼ' o'rniga oddiy apostrof ishlatilgan")
+
+    for m in re.finditer(r"[A-Za-zÖöĞğŞşÇç]+", prose):
+        w = m.group(0)
+        if _should_keep_english_word(w):
+            continue
+        if re.search(r"(sh|ch)", w, re.IGNORECASE):
+            issues.append(f"Eski 'sh/ch' birikmasi qolib ketgan: '{w}'")
+            break
+
+    return issues
 
 
 def sanitize_markdown_to_html(text: str) -> str:
-    """Converts common markdown syntax to Telegram-safe HTML while protecting Python code blocks."""
+    """Converts common markdown syntax to Telegram-safe HTML while protecting code blocks."""
     if not text:
         return ""
 
     protected, blocks = _extract_code_blocks(text, include_fenced_markdown=True)
 
-    # Also protect already-formatted inline <code>...</code> spans from inline backtick regex
     inline_codes: List[str] = []
 
     def _protect_inline_code(match: re.Match[str]) -> str:
@@ -117,12 +308,7 @@ def sanitize_markdown_to_html(text: str) -> str:
         inline_codes.append(match.group(0))
         return f"@@TG_INLINE_CODE_{idx}@@"
 
-    protected = re.sub(
-        r"<code(?:\s+[^>]*)?>.*?</code>",
-        _protect_inline_code,
-        protected,
-        flags=re.DOTALL | re.IGNORECASE,
-    )
+    protected = _INLINE_CODE_RE.sub(_protect_inline_code, protected)
 
     lines = protected.split("\n")
     processed_lines: List[str] = []
@@ -142,20 +328,15 @@ def sanitize_markdown_to_html(text: str) -> str:
             blockquote_lines = []
             in_blockquote = False
 
-        # Convert markdown headings like "### Sarlavha" into bold
         heading_match = re.match(r"^\s*#{1,4}\s+(.+)$", line)
         if heading_match:
             line_clean = f"<b>{heading_match.group(1).strip()}</b>"
         else:
             line_clean = line
 
-        # Inline `code` -> <code>code</code>
         line_clean = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", line_clean)
-
-        # **bold** -> <b>bold</b>
         line_clean = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", line_clean)
 
-        # *italic* (avoid touching bullet points "* item")
         if not re.match(r"^\s*[\*\-•]\s+", line_clean):
             line_clean = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<i>\1</i>", line_clean)
 
@@ -165,11 +346,7 @@ def sanitize_markdown_to_html(text: str) -> str:
         processed_lines.append(f"<blockquote>{' '.join(blockquote_lines)}</blockquote>")
 
     result = "\n".join(processed_lines)
-
-    # Convert markdown links [text](url) -> <a href="url">text</a>
     result = re.sub(r"\[([^\]]+)\]\((https?://[^\)]+)\)", r'<a href="\2">\1</a>', result)
-
-    # Remove leftover stray ** markers in prose
     result = result.replace("**", "")
 
     for idx, inline_html in enumerate(inline_codes):
@@ -251,7 +428,6 @@ def ensure_channel_footer(
     """Guarantees required hashtags and standardized footer are present at the end of the post."""
     clean_text = text.strip()
 
-    # Detect existing footer line
     footer_pattern = re.compile(
         r"📩\s*Aloqa:[^\n]*(?:github\.com/jumanazarov-coder|GitHub)[^\n]*",
         re.IGNORECASE,
@@ -259,12 +435,8 @@ def ensure_channel_footer(
     has_footer = bool(footer_pattern.search(clean_text))
 
     if has_footer:
-        # Strip temporary footer to verify/append hashtags right above footer
-        existing_match = footer_pattern.search(clean_text)
-        existing_footer = existing_match.group(0) if existing_match else footer_html
         body_without_footer = footer_pattern.sub("", clean_text).strip()
     else:
-        existing_footer = footer_html
         body_without_footer = clean_text
 
     if required_hashtags:
@@ -272,23 +444,13 @@ def ensure_channel_footer(
         lower_body = body_without_footer.lower()
         missing_tags = [tag for tag in required_list if tag.lower() not in lower_body]
         if missing_tags:
-            # Append missing tags to existing hashtag line if present, else add a hashtag block
             last_line = body_without_footer.splitlines()[-1] if body_without_footer else ""
             if last_line.strip().startswith("#"):
                 body_without_footer = f"{body_without_footer} {' '.join(missing_tags)}"
             else:
                 body_without_footer = f"{body_without_footer}\n\n{' '.join(missing_tags)}"
 
-    if not has_footer:
-        final_footer = footer_html
-    elif footer_html == SPECIAL_FOOTER_HTML and "github.com/jumanazarov-coder</a>" not in existing_footer:
-        final_footer = SPECIAL_FOOTER_HTML
-    elif footer_html == FOOTER_HTML and "<a href=" not in existing_footer:
-        final_footer = FOOTER_HTML
-    else:
-        final_footer = existing_footer
-
-    return f"{body_without_footer}\n\n{final_footer}".strip()
+    return f"{body_without_footer}\n\n{footer_html}".strip()
 
 
 def validate_and_format_html(
@@ -296,17 +458,16 @@ def validate_and_format_html(
     *,
     footer_html: str = FOOTER_HTML,
     required_hashtags: str = "",
+    enforce_new_alphabet: bool = True,
 ) -> Tuple[bool, str, List[str]]:
-    """Complete validation pipeline for a Telegram channel post.
-
-    Returns:
-        (is_valid: bool, formatted_html: str, issues: List[str])
-    """
+    """Complete validation pipeline for a Telegram channel post."""
     issues: List[str] = []
     if not raw_post or not raw_post.strip():
         return False, "", ["Matn bo'sh!"]
 
     converted = sanitize_markdown_to_html(raw_post)
+    if enforce_new_alphabet:
+        converted = to_new_uzbek_alphabet(converted)
     escaped = escape_stray_angle_brackets(converted)
     balanced = balance_html_tags(escaped)
     normalized = normalize_whitespace(balanced)
@@ -322,25 +483,44 @@ def validate_and_format_html(
     if "`" in prose_only:
         issues.append("Matnda yopilmagan '`' belgisi topildi")
 
-    is_valid = len(issues) == 0
-    return is_valid, final_post, issues
+    if enforce_new_alphabet:
+        issues.extend(check_new_uzbek_alphabet_issues(final_post))
+
+    return len(issues) == 0, final_post, issues
+
+
+def extract_code_blocks(html_text: str, language: str | None = None) -> List[Tuple[str, str]]:
+    """Extract (language, unescaped_code) pairs from <pre><code class=\"language-...\"> blocks."""
+    pattern = re.compile(
+        r'<pre>\s*<code(?:\s+class=["\']language-([a-zA-Z0-9_-]+)["\'])?>(.*?)</code>\s*</pre>',
+        re.DOTALL | re.IGNORECASE,
+    )
+    results: List[Tuple[str, str]] = []
+    for m in pattern.finditer(html_text):
+        lang = _normalize_code_lang(m.group(1))
+        if language is None or lang == _normalize_code_lang(language):
+            results.append((lang, html.unescape(m.group(2))))
+    return results
 
 
 def extract_python_code_blocks(html_text: str) -> List[str]:
     """Extract unescaped Python code snippets from <pre><code class=\"language-python\"> blocks."""
-    pattern = re.compile(
-        r'<pre>\s*<code\s+class=["\']language-python["\']>(.*?)</code>\s*</pre>',
-        re.DOTALL | re.IGNORECASE,
-    )
-    return [html.unescape(m.group(1)) for m in pattern.finditer(html_text)]
+    return [code for _, code in extract_code_blocks(html_text, language="python")]
 
 
-def validate_special_post_html(raw_post: str, post_type: str = "article") -> Tuple[bool, str, List[str]]:
-    """Validate and format a special December 2026 channel post (article or code)."""
+def validate_unified_brand_post(
+    raw_post: str,
+    post_type: str = "code",
+    *,
+    require_code_block: bool = True,
+    min_emojis: int = 5,
+) -> Tuple[bool, str, List[str]]:
+    """Validate and enforce unified @Jumanazarov_Coder brand rules for both 20:00 and 23:00 posts."""
     is_valid, final_post, issues = validate_and_format_html(
         raw_post,
         footer_html=SPECIAL_FOOTER_HTML,
         required_hashtags=SPECIAL_HASHTAGS,
+        enforce_new_alphabet=True,
     )
 
     for pat in BANNED_FICTION_PATTERNS:
@@ -348,20 +528,24 @@ def validate_special_post_html(raw_post: str, post_type: str = "article") -> Tup
             issues.append("Matnda taqiqlangan uydirma ibora aniqlandi")
             break
 
-    if post_type == "code":
-        code_blocks = extract_python_code_blocks(final_post)
+    emoji_count = count_emojis(final_post)
+    if emoji_count < min_emojis:
+        issues.append(f"Kamida {min_emojis} ta stiker/emoji bölişi kerak (hozir {emoji_count} ta)")
+
+    code_blocks = extract_code_blocks(final_post)
+    if require_code_block or post_type == "code":
         if not code_blocks:
             issues.append(
-                'Kodli postda <pre><code class="language-python">...</code></pre> bloki topilmadi'
+                'Postda amaliy kod bloki (<pre><code class="language-python">...</code></pre>) topilmadi'
             )
         else:
-            code_lines = [ln for ln in code_blocks[0].splitlines() if ln.strip()]
-            if len(code_lines) < 5:
-                issues.append(f"Python kodi juda qisqa ({len(code_lines)} qator)")
+            first_lang, first_code = code_blocks[0]
+            code_lines = [ln for ln in first_code.splitlines() if ln.strip()]
+            if len(code_lines) < 3:
+                issues.append(f"Kod bloki juda qisqa ({len(code_lines)} qator)")
 
-            # Check raw code body inside HTML tag to ensure < and > are properly escaped
             raw_match = re.search(
-                r'<pre>\s*<code\s+class=["\']language-python["\']>(.*?)</code>\s*</pre>',
+                r'<pre>\s*<code(?:\s+class=["\']language-[a-zA-Z0-9_-]+["\'])?>(.*?)</code>\s*</pre>',
                 final_post,
                 re.DOTALL | re.IGNORECASE,
             )
@@ -371,3 +555,13 @@ def validate_special_post_html(raw_post: str, post_type: str = "article") -> Tup
                     issues.append("Kod blokida escape qilinmagan '<' yoki '>' belgisi qolib ketgan")
 
     return len(issues) == 0, final_post, issues
+
+
+def validate_special_post_html(raw_post: str, post_type: str = "article") -> Tuple[bool, str, List[str]]:
+    """Validate and format special 23:00 or 20:00 posts under the unified brand pipeline."""
+    return validate_unified_brand_post(
+        raw_post,
+        post_type=post_type,
+        require_code_block=(post_type == "code"),
+        min_emojis=5,
+    )

@@ -27,6 +27,7 @@ from assistant.db import ContentQueueDB
 from assistant.html_formatter import (
     validate_and_format_html,
     validate_special_post_html,
+    validate_unified_brand_post,
 )
 from assistant.scheduler import DailyChannelScheduler, build_special_hitl_keyboard
 from assistant.service import Assistant
@@ -138,14 +139,14 @@ def build_router(
             f"• <b>Asosiy kanal:</b> <code>{chan}</code>\n"
             f"• <b>Mijoz murojaatlari (CRM):</b> {leads} (Faqat shaxsiy botingizga)\n"
             f"• <b>Post izohlariga avto-javob:</b> {comments}\n"
-            f"• <b>22:22 Rejasidagi navbatdagi post:</b> {nxt_info}\n"
+            f"• <b>20:00 Rejasidagi navbatdagi post:</b> {nxt_info}\n"
             f"• <b>23:00 Dekabr maxsus posti:</b> {spec_info}\n\n"
             f"<b>Dekabr 23:00 Avto-Jadval buyruqlari (11 sana):</b>\n"
             f"• <code>/special</code> — Dekabr 2026 (23:00 avto-post) ro'yxati\n"
             f"• <code>/preview_special [YYYY-MM-DD]</code> — Postni oldindan ko'rish (qo'lda)\n"
             f"• <code>/special_dry_run [YYYY-MM-DD]</code> — Kod va HTML tekshiruvi\n"
             f"• <code>/reset_special</code> — Dekabr 23:00 jadvalini qayta tiklash\n\n"
-            f"<b>Kunlik 22:22 Jadval buyruqlari:</b>\n"
+            f"<b>Kunlik 20:00 Jadval buyruqlari:</b>\n"
             f"• <code>/queue</code> yoki <code>/reja</code> — 30 kunlik to'liq navbat ro'yxati\n"
             f"• <code>/preview_next</code> — Navbatdagi postni ko'rish\n"
             f"• <code>/post_now</code> — Navbatdagi postni darhol kanalga chiqarish\n"
@@ -548,7 +549,7 @@ def build_router(
             logger.error(f"Failed to preview post: {e}")
             await wait_msg.edit_text(f"❌ Post tayyorlashda xatolik: {e}")
 
-    # 4b. 30-Day Content Queue Commands (Daily 22:22 Asia/Tashkent)
+    # 4b. 30-Day Content Queue Commands (Daily 20:00 Asia/Tashkent)
     @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("queue", "reja", "jadval"))
     async def cmd_queue(message: Message) -> None:
         posts = db.get_all()
@@ -556,7 +557,7 @@ def build_router(
             await message.answer("⚠️ Navbat bo'sh. Qayta tiklash uchun: <code>/reset_queue</code>", parse_mode="HTML")
             return
 
-        lines = ["📅 <b>30 kunlik kontent navbati (Har kuni 22:22 da):</b>\n"]
+        lines = ["📅 <b>30 kunlik kontent navbati (Har kuni 20:00 da):</b>\n"]
         for p in posts:
             status = p.get("status", "pending")
             icon = "✅" if status == "published" else ("❌" if status == "failed" else "⏳")
@@ -608,7 +609,7 @@ def build_router(
 
         day_num = nxt["day_number"]
         topic = nxt["topic"]
-        is_val, final_html, issues = validate_and_format_html(nxt["content_html"])
+        is_val, final_html, issues = validate_unified_brand_post(nxt["content_html"])
 
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
@@ -622,7 +623,7 @@ def build_router(
             ]
         )
         await message.answer(
-            f"📝 <b>Navbatdagi post (Kun #{day_num} | 22:22 jadvali):</b>\n"
+            f"📝 <b>Navbatdagi post (Kun #{day_num} | 20:00 jadvali):</b>\n"
             f"📌 <b>Mavzu:</b> <i>{topic}</i>\n\n"
             f"{final_html}",
             reply_markup=kb,
@@ -655,20 +656,20 @@ def build_router(
 
         day_num = post_data["day_number"]
         topic = post_data["topic"]
-        html = post_data["html"]
-        char_count = len(html)
+        html_out = post_data["html"]
+        char_count = len(html_out)
         chan = assistant.channel_store.channel_id or "Kanal ulanmagan"
 
         report = (
             f"🧪 <b>DRY-RUN TEKSHIRUV HISOBOTI:</b>\n\n"
             f"• <b>Post tartibi:</b> Kun #{day_num} (30 kunlik reja)\n"
             f"• <b>Mavzu:</b> <i>{topic}</i>\n"
-            f"• <b>HTML Validatsiyasi:</b> ✅ 100% toza (xom Markdown yo'q, teglar balanslangan)\n"
+            f"• <b>HTML Validatsiyasi:</b> ✅ 100% toza (yagona brend uslubi + yangi alifbo)\n"
             f"• <b>Belgilar soni:</b> {char_count} ta belgi (Telegram limiti 4096)\n"
             f"• <b>Link Preview:</b> 🚫 O'chirilgan (is_disabled=True)\n"
             f"• <b>Chiqarish kanali:</b> <code>{chan}</code>\n"
-            f"• <b>Rejalashtirilgan vaqt:</b> Har kuni 22:22 (Asia/Tashkent)\n\n"
-            f"<b>Tayyor post ko'rinishi:</b>\n\n{html}"
+            f"• <b>Rejalashtirilgan vaqt:</b> Har kuni 20:00 (Asia/Tashkent)\n\n"
+            f"<b>Tayyor post ko'rinishi:</b>\n\n{html_out}"
         )
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
@@ -727,7 +728,7 @@ def build_router(
         db.reset_queue()
         await message.answer(
             "🔄 <b>30 kunlik kontent navbati to'liq qayta tiklandi!</b>\n"
-            "Barcha 30 ta post 'pending' (kutilmoqda) holatiga keltirildi va navbat 1-kundan boshlandi (Har kuni 22:22).",
+            "Barcha 30 ta post 'pending' (kutilmoqda) holatiga keltirildi va navbat 1-kundan boshlandi (Har kuni 20:00).",
             parse_mode="HTML",
         )
 
@@ -1025,7 +1026,7 @@ def build_router(
             reply_html = (
                 f"✅ <b>Baza muvaffaqiyatli tiklandi!</b>\n\n"
                 f"📄 <b>Fayl:</b> <code>{html.escape(raw_name)}</code>\n"
-                f"📊 <b>content_queue (22:22):</b> ✅ {stats['cq_published']} | ⏳ {stats['cq_pending']} | Jami: {stats['cq_total']}\n"
+                f"📊 <b>content_queue (20:00):</b> ✅ {stats['cq_published']} | ⏳ {stats['cq_pending']} | Jami: {stats['cq_total']}\n"
                 f"📅 <b>scheduled_special_posts (23:00):</b> ✅ {stats['sp_sent']} | ⏳ {stats['sp_pending']} | Jami: {stats['sp_total']}\n"
                 f"🛡 <b>Oldingi baza zaxirasi:</b> <code>{html.escape(safety_name)}</code>"
             )
@@ -1061,7 +1062,7 @@ def build_router(
                 f"💾 <b>SQLite Baza Zaxira Nusxasi</b>\n\n"
                 f"🕒 <b>Vaqt:</b> <code>{now_dt.strftime('%Y-%m-%d %H:%M:%S')} (+05)</code>\n"
                 f"📦 <b>Hajm:</b> <code>{size_kb:.1f} KB ({size_bytes} bayt)</code>\n\n"
-                f"📊 <b>content_queue (22:22):</b>\n"
+                f"📊 <b>content_queue (20:00):</b>\n"
                 f"• Bajarilgan: <b>{stats['cq_published']}</b> | Kutilayotgan: <b>{stats['cq_pending']}</b> | Jami: <b>{stats['cq_total']}</b>\n\n"
                 f"📅 <b>scheduled_special_posts (23:00):</b>\n"
                 f"• Yuborilgan: <b>{stats['sp_sent']}</b> | Kutilayotgan: <b>{stats['sp_pending']}</b> | Jami: <b>{stats['sp_total']}</b>\n\n"

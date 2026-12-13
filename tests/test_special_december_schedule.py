@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -16,9 +17,13 @@ from assistant.db import ContentQueueDB, SPECIAL_DECEMBER_2026_POSTS
 from assistant.handlers import build_router
 from assistant.html_formatter import (
     SPECIAL_FOOTER_HTML,
+    check_new_uzbek_alphabet_issues,
+    count_emojis,
     extract_python_code_blocks,
     format_python_code_block,
+    to_new_uzbek_alphabet,
     validate_special_post_html,
+    validate_unified_brand_post,
 )
 from assistant.prompts import build_special_channel_post_prompt
 from assistant.scheduler import DailyChannelScheduler
@@ -37,8 +42,10 @@ def test_python_code_block_escaping_and_one_click_tags():
 
 def test_validate_special_post_html_code_and_article():
     raw_code_post = (
-        "**Test sarlavha**\n\n"
-        "Oddiy misol `os.getenv` bilan:\n\n"
+        "⚡️ **Test sarlavha**\n\n"
+        "🧠 Oddiy misol `os.getenv` bilan:\n"
+        "— 💻 Muhit özgaruvçisini olib tekşiramiz\n"
+        "— ⚙️ Xavfsiz çegarani nazorat qilamiz\n\n"
         "```python\n"
         "import os\n\n"
         "def run_check(limit: int) -> bool:\n"
@@ -46,6 +53,7 @@ def test_validate_special_post_html_code_and_article():
         "        return True\n"
         "    return False\n"
         "```\n\n"
+        "📌 Kiçik va aniq yeçim!\n"
         "Fikringiz bormi? 👇"
     )
     ok, html_out, issues = validate_special_post_html(raw_code_post, post_type="code")
@@ -149,12 +157,16 @@ async def test_scheduler_2300_auto_publish_and_duplicate_block(tmp_path: Path):
     assistant.channel_store.channel_id = "@Jumanazarov_Coder"
     assistant.generate_special_channel_post = AsyncMock(
         return_value=(
-            "<b>.env orqali sozlash</b>\n\n"
-            "Oddiy misol:\n\n"
+            "<b>⚡️ .env orqali sozlaş</b>\n\n"
+            "🧠 Oddiy misol:\n"
+            "— 💻 Kalitni kodga yozmaymiz\n"
+            "— ⚙️ Muhitdan öqiymiz\n\n"
             '<pre><code class="language-python">import os\n\ndef load_cfg():\n'
             '    key = os.getenv("KEY", "")\n    return len(key) > 0\n'
             'print(load_cfg())</code></pre>\n\n'
-            "Savol bormi? 👇"
+            "📌 Barqaror yeçim!\n"
+            "Savol bormi? 👇\n\n"
+            "#ai_engineering #python #build_in_public"
         )
     )
 
@@ -245,7 +257,7 @@ async def test_scheduler_2300_fallback_and_default_channel_and_rollback(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_scheduler_registers_both_2222_and_2300_jobs(tmp_path: Path):
+async def test_scheduler_registers_both_2000_and_2300_jobs(tmp_path: Path):
     db = ContentQueueDB(db_path=tmp_path / "jobs.db")
     bot = MagicMock()
     assistant = MagicMock()
@@ -254,8 +266,14 @@ async def test_scheduler_registers_both_2222_and_2300_jobs(tmp_path: Path):
     scheduler.start()
     try:
         jobs = {job.id: job for job in scheduler.scheduler.get_jobs()}
-        assert "daily_channel_post_2222" in jobs
+        assert "daily_channel_post_2000" in jobs
+        assert "daily_channel_post_2222" not in jobs
         assert "december_special_post_2300" in jobs
+
+        daily_fields = {f.name: str(f) for f in jobs["daily_channel_post_2000"].trigger.fields}
+        special_fields = {f.name: str(f) for f in jobs["december_special_post_2300"].trigger.fields}
+        assert daily_fields["hour"] == "20" and daily_fields["minute"] == "0"
+        assert special_fields["hour"] == "23" and special_fields["minute"] == "0"
     finally:
         scheduler.shutdown()
 
@@ -352,3 +370,147 @@ async def test_special_commands_and_hitl_callback_router(tmp_path: Path):
     assert '<pre><code class="language-python">' in channel_sends[0].text
     assert db.get_special_post_by_date("2026-12-10")["is_sent"] == 1
     assert any(isinstance(r, EditMessageText) for r in session.requests)
+
+
+def test_new_uzbek_alphabet_conversion_and_tech_preservation():
+    raw = (
+        "O‘zbekcha matnda bash, powershell, cache, schema va branchda muammo bo‘lsa, "
+        "LOGLARNI O‘QISH hamda Ma'lumot tizimi uchun https://github.com/jumanazarov-coder ni oching. "
+        "Shuningdek: Чатбот ва лойиҳалар."
+    )
+    converted = to_new_uzbek_alphabet(raw)
+    assert "Özbekça" in converted
+    assert "bölsa" in converted
+    assert "LOGLARNI ÖQIŞ" in converted
+    assert "Maʼlumot" in converted
+    assert "Şuningdek" in converted
+    assert "Çatbot va loyihalar" in converted
+    # Technical English terms & URL stay untouched
+    assert "bash" in converted
+    assert "powershell" in converted
+    assert "cache" in converted
+    assert "schema" in converted
+    assert "branchda" in converted
+    assert "https://github.com/jumanazarov-coder" in converted
+    assert check_new_uzbek_alphabet_issues(converted) == []
+
+
+def test_unified_brand_post_requires_five_emojis_and_code_block():
+    few_emojis = (
+        "⚡️ <b>Qisqa sarlavha</b>\n\n"
+        "🧠 Ozgina matn bilan misol.\n\n"
+        '<pre><code class="language-python">print("ok")</code></pre>\n\n'
+        "#ai_engineering #python #build_in_public"
+    )
+    ok_low, _, iss_low = validate_unified_brand_post(few_emojis)
+    assert ok_low is False
+    assert any("stiker" in i for i in iss_low)
+
+    valid_post = (
+        "⚡️ <b>Töliq brend posti</b>\n\n"
+        "🧠 Asosiy tahlil va faktlar:\n"
+        "— 💻 Birinçi qadam aniq\n"
+        "— ⚙️ Ikkinçi qadam barqaror\n\n"
+        '<pre><code class="language-python">def ping(service: str) -> dict:\n'
+        '    status = "ok"\n'
+        '    return {"service": service, "status": status}\n'
+        'print(ping("api"))</code></pre>\n\n'
+        "📌 Xulosa: tartibli kod!\n"
+        "👇 Siz qanday qöllasiz?\n\n"
+        "#ai_engineering #python #build_in_public"
+    )
+    ok_good, html_good, iss_good = validate_unified_brand_post(valid_post)
+    assert ok_good is True, f"Unexpected issues: {iss_good}"
+    assert count_emojis(html_good) >= 5
+    assert check_new_uzbek_alphabet_issues(html_good) == []
+    assert '<pre><code class="language-python">' in html_good
+    assert "Töliq brend posti" in html_good
+
+
+@pytest.mark.asyncio
+async def test_existing_db_progress_preserved_and_resumes_from_day_17(tmp_path: Path):
+    db_file = tmp_path / "legacy_progress.db"
+    # Seed initial schema then rewind it to look like #01-#16 were published at 22:22
+    ContentQueueDB(db_path=db_file)
+
+    with sqlite3.connect(db_file) as conn:
+        conn.execute(
+            "UPDATE content_queue SET status = 'published', scheduled_time = '22:22', "
+            "published_at = '2026-12-12 22:22:00' WHERE day_number <= 16"
+        )
+        conn.execute(
+            "UPDATE content_queue SET status = 'pending', scheduled_time = '22:22', "
+            "published_at = NULL WHERE day_number >= 17"
+        )
+        conn.execute(
+            "UPDATE content_queue SET topic = 'Loglarni o‘qish odati: xatoni topish' "
+            "WHERE day_number = 17"
+        )
+        conn.execute(
+            "UPDATE scheduled_special_posts SET is_sent = 1, is_generated = 1, status = 'sent' "
+            "WHERE target_date IN ('2026-12-10', '2026-12-12')"
+        )
+        conn.commit()
+
+    # Re-open DB (triggers non-destructive migration to 20:00 & New Uzbek Latin)
+    upgraded_db = ContentQueueDB(db_path=db_file)
+
+    published_days = [
+        r["day_number"] for r in upgraded_db.get_all() if r["status"] == "published"
+    ]
+    assert published_days == list(range(1, 17))
+
+    next_row = upgraded_db.get_next_pending()
+    assert next_row is not None
+    assert next_row["day_number"] == 17
+    assert next_row["scheduled_time"] == "20:00"
+    assert check_new_uzbek_alphabet_issues(next_row["topic"]) == []
+
+    sent_special = upgraded_db.get_special_post_by_date("2026-12-10")
+    pending_special = upgraded_db.get_special_post_by_date("2026-12-14")
+    assert sent_special["is_sent"] == 1
+    assert pending_special["is_sent"] == 0
+    assert pending_special["scheduled_time"] == "23:00"
+
+    bot = MagicMock()
+    sent_msg = MagicMock()
+    sent_msg.message_id = 1700
+    bot.send_message = AsyncMock(return_value=sent_msg)
+
+    assistant = MagicMock()
+    assistant.channel_store.channel_id = "@Jumanazarov_Coder"
+    assistant.generate_channel_post = AsyncMock(
+        return_value=(
+            "<b>⚡️ #17 Loglarni öqiş odati</b>\n\n"
+            "🧠 Taxmin qiliş örniga faktga tayanamiz:\n"
+            "— 💻 Xato qatorini aniq köramiz\n"
+            "— ⚙️ Python traceback orqali tekşiramiz\n\n"
+            '<pre><code class="language-python">import logging\n\n'
+            'logging.basicConfig(level=logging.INFO)\n'
+            'logging.info("Server ishga tushdi")\n</code></pre>\n\n'
+            "📌 Amaliy odat: avval log, söng yeçim!\n"
+            "👇 Siz qaysi loggerʼdan foydalanasiz?\n\n"
+            "#ai_engineering #python #build_in_public"
+        )
+    )
+
+    scheduler = DailyChannelScheduler(
+        bot=bot,
+        assistant=assistant,
+        owner_id=5405236345,
+        db=upgraded_db,
+    )
+    ok, msg, data = await scheduler.publish_next()
+    assert ok is True, msg
+    assert "#17" in msg
+    assert data is not None
+    assert data["day_number"] == 17
+    assert data["source"] == "gemini"
+
+    updated_17 = upgraded_db.get_by_day(17)
+    assert updated_17["status"] == "published"
+    assert upgraded_db.get_next_pending()["day_number"] == 18
+    chan_text = bot.send_message.call_args_list[0].kwargs["text"]
+    assert '<pre><code class="language-python">' in chan_text
+    assert count_emojis(chan_text) >= 5
+    assert check_new_uzbek_alphabet_issues(chan_text) == []

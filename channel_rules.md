@@ -1,28 +1,23 @@
 # JUMANAZAROV | AI ENGINEERING (@Jumanazarov_Coder)
-Kanal uslubi, formatlash qoidalari, kontent rejasi va avtomatlashtirish talablari.
+Kanal uslubi, qatʼiy alifbo qoidalari, 20:00 va 23:00 avtomatik kontent oqimlari.
 
 ## 1. KANAL VA AUDITORIYA
 - Brend: JUMANAZAROV | AI ENGINEERING (`@Jumanazarov_Coder`, Build • Automate • Scale).
-- Asosiy mavzular:
-  * AI Engineering (AI Agents, LLMs, RAG, Context Engineering, Structured Outputs, Fallback/Router)
-  * Python Backend (Python 3.13, aiogram, uvicorn, FastAPI, SQLite)
-  * Localhost -> Production (24/7) tajribasi, latency, loglar tahlili va xavfsizlik
-  * #pc_fix va Build in Public amaliy yozuvlari
+- Asosiy mavzular: AI Engineering (LLM, RAG, Context Engineering, AI Agents, Structured Outputs, Fallback/Router), Python Backend (`Python 3.13`, `aiogram`, `uvicorn`, `FastAPI`, `SQLite`), Localhost -> Production (24/7) va `#pc_fix`.
 
-## 2. JADVAL VA CHASTOTA
-- Kunlik matnli oqim (`content_queue`): Har kuni soat **22:22** (`Asia/Tashkent`) da avtomatik chiqariladi.
-- Maxsus dekabr oqimi (`scheduled_special_posts`): **2026-yil 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30-dekabr** kunlari soat **23:00** (`Asia/Tashkent`) da generatsiya qilinib, tasdiq so‘ramasdan to‘g‘ridan-to‘g‘ri `@Jumanazarov_Coder` kanaliga avtomatik joylanadi va egasiga qisqa xabarnoma yuboriladi.
+## 2. JADVAL VA CHASTOTA (ASIA/TASHKENT, UTC+5)
+- Kundalik asosiy oqim (`content_queue`): Har kuni soat **20:00** da navbatdagi kutilayotgan post yagona brend uslubida generatsiya qilinib, kanalga avtomatik çiqariladi.
+- Maxsus dekabr oqimi (`scheduled_special_posts`): **2026-yil 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30-dekabr** kunlari soat **23:00** da yagona brend uslubida generatsiya qilinib, töğridan-töğri `@Jumanazarov_Coder` kanaliga joylanadi.
 
-## 3. YOZISH USLUBI VA HALOLLIK
-- Birinchi shaxsda ("Men...", "Loyihalarimda...", "Amaliyotda ko‘rdimki...") halol "Build in Public" ruhida yoziladi.
-- QAT'IY TAQIQ: Hech qachon bo‘rttirilgan yolg‘on tajriba to‘qilmaydi.
-- Yangi o‘zbek lotin alifbosi (Ö ö, Ğ ğ, Ş ş, Ç ç, ʼ) hamda aniq texnik atamalar qo‘llaniladi.
-- Kodli postlarda (`type: code`) 10–18 qatorli, haqiqatan ishlaydigan Python kodi beriladi.
-
-## 4. TELEGRAM HTML VA ONE-CLICK COPY FORMATI
-- Har doim `parse_mode="HTML"` ishlatiladi. Xom Markdown (`**`, `*`, `` ` ``, ```, `[matn](url)`) qo‘llanilmaydi.
-- Python kodi ALBATTA `<pre><code class="language-python">...</code></pre>` teglari ichida yoziladi va `<`, `>`, `&` belgilari `html.escape()` bilan himoyalanadi.
-- Doimiy xeshteglar va aloqa qatori:
-#ai_engineering #python #build_in_public
-
+## 3. YAGONA BREND USLUBI VA QATʼIY ALIFBO QOIDALARI
+- **Alifbo:** Barcha özbekça matnlar FAQAT şu harflar va belgi bilan yoziladi:
+  `A a, B b, D d, E e, F f, G g, Ğ ğ, H h, I i, J j, K k, L l, M m, N n, O o, Ö ö, P p, Q q, R r, S s, Ş ş, Ç ç, T t, U u, V v, X x, Y y, Z z, ʼ`
+- Özbekça sözlarda eski `sh`, `ch`, `o‘`, `g‘` harf birikmalari va kirill harflari mutlaqo işlatilmaydi. Python/Bash kodlari, inglizça texnik atamalar va havolalar öz asl imlosida saqlanadi.
+- **Stikerlar:** Har bir postda kamida **5 ta** mos stiker/emoji (`⚡️`, `🧠`, `💻`, `⚙️`, `📌`, `🚀`, `✅`) bölişi şart.
+- **Tuzilma (4 qism):**
+  1) `⚡️` bilan qisqa va aniq sarlavha
+  2) Asosiy fikr / texnik tahlil (aniq faktlar va `—` punktlar)
+  3) Amaliy kod bloki (`<pre><code class="language-python">...</code></pre>` yoki `<pre><code class="language-bash">...</code></pre>`) va qisqa tuşuntiriş
+  4) Yakuniy xulosa / savol + `#ai_engineering #python #build_in_public` + footer:
 📩 Aloqa: @ltzz_999 | 💻 GitHub: <a href="https://github.com/jumanazarov-coder">github.com/jumanazarov-coder</a>
+- **Haqqoniylik:** Heç qanday börttirilgan yoki öylab topilgan şaxsiy tajriba qöşilmaydi.
