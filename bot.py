@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from aiohttp import web
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramUnauthorizedError
 
@@ -108,8 +109,42 @@ async def try_message(settings: Settings, message_text: str) -> int:
         return 1
 
 
+def parse_healthcheck_port(raw_port: str | None = None) -> int | None:
+    """Parse optional PORT environment variable for cloud HTTP healthchecks (e.g. Render)."""
+    value = os.environ.get("PORT", "") if raw_port is None else raw_port
+    cleaned = str(value).strip()
+    if not cleaned:
+        return None
+    try:
+        port = int(cleaned)
+    except ValueError:
+        logger.warning(f"Ignoring invalid PORT value: {cleaned!r}")
+        return None
+    if not (1 <= port <= 65535):
+        logger.warning(f"Ignoring out-of-range PORT value: {port}")
+        return None
+    return port
+
+
+async def start_healthcheck_server(port: int, host: str = "0.0.0.0") -> web.AppRunner:
+    """Start lightweight aiohttp HTTP healthcheck server answering GET / and GET /healthz with 200 ok."""
+    async def _ok(_request: web.Request) -> web.Response:
+        return web.Response(text="ok", status=200, content_type="text/plain")
+
+    app = web.Application()
+    app.router.add_get("/", _ok)
+    app.router.add_get("/healthz", _ok)
+
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    site = web.TCPSite(runner, host=host, port=port)
+    await site.start()
+    logger.info(f"HTTP healthcheck server listening on http://{host}:{port} (/ and /healthz)")
+    return runner
+
+
 async def run_bot(settings: Settings) -> int:
-    """Run Telegram bot polling."""
+    """Run Telegram bot polling (plus optional HTTP healthcheck when PORT is set)."""
     data_dir = ensure_private_dir(settings.data_dir)
 
     bot = Bot(token=settings.bot_token)
@@ -125,35 +160,42 @@ async def run_bot(settings: Settings) -> int:
     router = build_router(assistant, scheduler=scheduler, queue_db=queue_db)
     dp.include_router(router)
 
+    health_runner: web.AppRunner | None = None
     try:
-        me = await bot.get_me()
-    except TelegramUnauthorizedError:
-        print("❌ Telegram authorization failed: invalid TELEGRAM_BOT_TOKEN.", file=sys.stderr)
-        return 2
-    except Exception as e:
-        print(f"❌ Failed to connect to Telegram: {e}", file=sys.stderr)
-        return 2
+        health_port = parse_healthcheck_port()
+        if health_port is not None:
+            health_runner = await start_healthcheck_server(health_port)
 
-    mode_label = "AUTO-SEND ⚠️ (Replies will be sent to real users!)" if settings.auto_send else "PREVIEW (Replies will only be logged)"
-    logger.info(f"Bot @{me.username} is running!")
-    logger.info(f"Mode: {mode_label}")
-    logger.info(f"Gemini Auth: {settings.gemini_auth_mode}")
-    logger.info(f"Gemini Model: {settings.gemini_model}")
-    logger.info(f"SQLite DB: {db_path}")
+        try:
+            me = await bot.get_me()
+        except TelegramUnauthorizedError:
+            print("❌ Telegram authorization failed: invalid TELEGRAM_BOT_TOKEN.", file=sys.stderr)
+            return 2
+        except Exception as e:
+            print(f"❌ Failed to connect to Telegram: {e}", file=sys.stderr)
+            return 2
 
-    if assistant.state.paused:
-        logger.warning("Bot is starting in PAUSED state. Send /resume to unpause.")
+        mode_label = "AUTO-SEND ⚠️ (Replies will be sent to real users!)" if settings.auto_send else "PREVIEW (Replies will only be logged)"
+        logger.info(f"Bot @{me.username} is running!")
+        logger.info(f"Mode: {mode_label}")
+        logger.info(f"Gemini Auth: {settings.gemini_auth_mode}")
+        logger.info(f"Gemini Model: {settings.gemini_model}")
+        logger.info(f"SQLite DB: {db_path}")
 
-    profile_text = read_profile(settings.profile_path)
-    if not profile_text or "Ism:" in profile_text and not any(line.startswith("- Ism:") and len(line) > 7 for line in profile_text.splitlines()):
-        logger.warning(
-            f"profile.md ({settings.profile_path}) appears to be empty or uncustomized. "
-            f"Please update it with your personal information."
-        )
+        if assistant.state.paused:
+            logger.warning("Bot is starting in PAUSED state. Send /resume to unpause.")
 
-    try:
+        profile_text = read_profile(settings.profile_path)
+        if not profile_text or "Ism:" in profile_text and not any(line.startswith("- Ism:") and len(line) > 7 for line in profile_text.splitlines()):
+            logger.warning(
+                f"profile.md ({settings.profile_path}) appears to be empty or uncustomized. "
+                f"Please update it with your personal information."
+            )
+
         await dp.start_polling(bot, allowed_updates=ALLOWED_UPDATES)
     finally:
+        if health_runner is not None:
+            await health_runner.cleanup()
         scheduler.shutdown()
         await bot.session.close()
 
