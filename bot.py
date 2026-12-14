@@ -116,7 +116,9 @@ async def run_bot(settings: Settings) -> int:
     dp = Dispatcher()
 
     assistant = build_assistant(settings)
-    queue_db = ContentQueueDB(settings.data_dir / "content_queue.db")
+    db_path = settings.resolved_db_path
+    ensure_private_dir(db_path.parent)
+    queue_db = ContentQueueDB(db_path)
     scheduler = DailyChannelScheduler(bot, assistant, settings.owner_id, db=queue_db)
     scheduler.start()
 
@@ -137,6 +139,7 @@ async def run_bot(settings: Settings) -> int:
     logger.info(f"Mode: {mode_label}")
     logger.info(f"Gemini Auth: {settings.gemini_auth_mode}")
     logger.info(f"Gemini Model: {settings.gemini_model}")
+    logger.info(f"SQLite DB: {db_path}")
 
     if assistant.state.paused:
         logger.warning("Bot is starting in PAUSED state. Send /resume to unpause.")

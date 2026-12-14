@@ -1,0 +1,22 @@
+[Unit]
+Description=Jumanazarov AI Engineering Telegram Assistant Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/telegram-assistant-bot
+EnvironmentFile=/opt/telegram-assistant-bot/.env
+Environment=TZ=Asia/Tashkent
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/telegram-assistant-bot/.venv/bin/python /opt/telegram-assistant-bot/bot.py --settings-from-env
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

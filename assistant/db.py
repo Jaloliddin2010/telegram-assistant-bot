@@ -2135,6 +2135,20 @@ class ContentQueueDB:
                 if not {"target_date", "post_type", "topic", "is_sent", "status"}.issubset(sp_cols):
                     raise ValueError("scheduled_special_posts jadvali ustunlari mos emas.")
 
+                # Validate optional newer tables whenever present in the backup snapshot
+                if "weekly_digests" in tables:
+                    wd_cols = {row[1] for row in conn.execute("PRAGMA table_info(weekly_digests);").fetchall()}
+                    if not {"digest_number", "title", "content_html", "status"}.issubset(wd_cols):
+                        raise ValueError("weekly_digests jadvali ustunlari mos emas.")
+                if "channel_polls" in tables:
+                    cp_cols = {row[1] for row in conn.execute("PRAGMA table_info(channel_polls);").fetchall()}
+                    if not {"poll_key", "poll_type", "question", "options_json"}.issubset(cp_cols):
+                        raise ValueError("channel_polls jadvali ustunlari mos emas.")
+                if "repo_spotlights" in tables:
+                    rs_cols = {row[1] for row in conn.execute("PRAGMA table_info(repo_spotlights);").fetchall()}
+                    if not {"repo_full_name", "url", "install_cmd"}.issubset(rs_cols):
+                        raise ValueError("repo_spotlights jadvali ustunlari mos emas.")
+
                 return self._stats_from_connection(conn)
         except sqlite3.DatabaseError as exc:
             raise ValueError(f"SQLite bazani oçişda xatolik: {exc}") from exc

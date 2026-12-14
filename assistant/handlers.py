@@ -1045,6 +1045,9 @@ def build_router(
                 f"📄 <b>Fayl:</b> <code>{html.escape(raw_name)}</code>\n"
                 f"📊 <b>content_queue (20:00):</b> ✅ {stats['cq_published']} | ⏳ {stats['cq_pending']} | Jami: {stats['cq_total']}\n"
                 f"📅 <b>scheduled_special_posts (23:00):</b> ✅ {stats['sp_sent']} | ⏳ {stats['sp_pending']} | Jami: {stats['sp_total']}\n"
+                f"📰 <b>weekly_digests (Yak 21:00):</b> {stats.get('wd_published', 0)}\n"
+                f"🧩 <b>channel_polls (Çor/Şan 19:00):</b> quiz {stats.get('cp_quiz', 0)} | sörovnoma {stats.get('cp_regular', 0)}\n"
+                f"📦 <b>repo_spotlights (Juma 19:00):</b> {stats.get('rs_total', 0)}\n"
                 f"🛡 <b>Oldingi baza zaxirasi:</b> <code>{html.escape(safety_name)}</code>"
             )
         except Exception as exc:
@@ -1083,7 +1086,10 @@ def build_router(
                 f"• Bajarilgan: <b>{stats['cq_published']}</b> | Kutilayotgan: <b>{stats['cq_pending']}</b> | Jami: <b>{stats['cq_total']}</b>\n\n"
                 f"📅 <b>scheduled_special_posts (23:00):</b>\n"
                 f"• Yuborilgan: <b>{stats['sp_sent']}</b> | Kutilayotgan: <b>{stats['sp_pending']}</b> | Jami: <b>{stats['sp_total']}</b>\n\n"
-                f"<i>Yangi serverda tiklash uchun ushbu faylni <code>/import_db</code> izohi bilan yuboring.</i>"
+                f"📰 <b>weekly_digests:</b> <b>{stats.get('wd_published', 0)}</b> | "
+                f"🧩 <b>channel_polls:</b> <b>{stats.get('cp_total', 0)}</b> (quiz {stats.get('cp_quiz', 0)}, sörovnoma {stats.get('cp_regular', 0)}) | "
+                f"📦 <b>repo_spotlights:</b> <b>{stats.get('rs_total', 0)}</b>\n\n"
+                f"<i>Yangi VPS serverda tiklaş uçun uşbu faylni <code>/import_db</code> izohi bilan yuboring.</i>"
             )
             await message.answer_document(
                 document=FSInputFile(tmp_backup, filename=backup_name),

@@ -31,6 +31,7 @@ SETTING_KEYS = [
     "OWNER_TAKEOVER_MINUTES",
     "HISTORY_LIMIT",
     "DATA_DIR",
+    "DB_PATH",
     "PROFILE_PATH",
     "CHANNEL_ID",
     "DISCUSSION_CHAT_ID",
@@ -58,11 +59,19 @@ class Settings:
     owner_takeover_minutes: int = 15
     history_limit: int = 30
     data_dir: Path = field(default_factory=lambda: Path("data"))
+    db_path: Optional[Path] = None
     profile_path: Path = field(default_factory=lambda: Path("profile.md"))
     channel_rules_path: Path = field(default_factory=lambda: Path("channel_rules.md"))
     channel_id: Optional[str] = None
     discussion_chat_id: Optional[str] = None
     from_environment: bool = False
+
+    @property
+    def resolved_db_path(self) -> Path:
+        """Return explicit DB_PATH when configured, otherwise DATA_DIR/content_queue.db."""
+        if self.db_path is not None:
+            return self.db_path
+        return self.data_dir / "content_queue.db"
 
     @property
     def gemini_auth_mode(self) -> str:
@@ -198,6 +207,9 @@ def load_settings(
     data_dir_raw = raw.get("DATA_DIR")
     data_dir = Path(data_dir_raw) if data_dir_raw else base_dir / "data"
 
+    db_path_raw = str(raw.get("DB_PATH") or "").strip()
+    db_path = Path(db_path_raw) if db_path_raw else None
+
     profile_path_raw = raw.get("PROFILE_PATH")
     profile_path = Path(profile_path_raw) if profile_path_raw else base_dir / "profile.md"
 
@@ -222,6 +234,7 @@ def load_settings(
         owner_takeover_minutes=owner_takeover,
         history_limit=history_limit,
         data_dir=data_dir,
+        db_path=db_path,
         profile_path=profile_path,
         channel_rules_path=channel_rules_path,
         channel_id=channel_id,
