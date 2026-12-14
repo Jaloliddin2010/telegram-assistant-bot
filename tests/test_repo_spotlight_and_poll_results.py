@@ -209,9 +209,12 @@ async def test_scheduler_registers_all_six_jobs_including_friday_repo(tmp_path: 
             "weekly_quiz_wednesday_1900",
             "weekly_poll_saturday_1900",
             "weekly_github_repo_spotlight",
+            "auto_db_backup_2330",
         }
         f_repo = {f.name: str(f) for f in jobs["weekly_github_repo_spotlight"].trigger.fields}
+        f_bak = {f.name: str(f) for f in jobs["auto_db_backup_2330"].trigger.fields}
         assert f_repo["day_of_week"] == "fri" and f_repo["hour"] == "19" and f_repo["minute"] == "0"
+        assert f_bak["day_of_week"] == "mon,wed,fri,sun" and f_bak["hour"] == "23" and f_bak["minute"] == "30"
     finally:
         scheduler.shutdown()
 

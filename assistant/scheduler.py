@@ -1,6 +1,6 @@
 """Automated Telegram channel scheduler (`Asia/Tashkent` / UTC+5).
 
-Supports five independent APScheduler jobs sharing the unified @Jumanazarov_Coder
+Supports seven independent APScheduler jobs sharing the unified @Jumanazarov_Coder
 brand style, New Uzbek Latin alphabet enforcement, practical code blocks, and >= 5 emojis:
 1. Daily 20:00 pipeline pulling from `content_queue` (30-day queue, resumes from next pending day).
 2. Special December 2026 23:00 pipeline pulling from `scheduled_special_posts` (11 specific dates).
@@ -8,17 +8,23 @@ brand style, New Uzbek Latin alphabet enforcement, practical code blocks, and >=
 4. Weekly Wednesday 19:00 Python/AI Engineering Quiz (`weekly_quiz_wednesday_1900`, `type="quiz"`).
 5. Weekly Saturday 19:00 Community Survey (`weekly_poll_saturday_1900`, `type="regular"`).
 6. Weekly Friday 19:00 '1 daqiqalik GitHub topilmasi' (`weekly_github_repo_spotlight`).
+7. Auto DB Backup (`auto_db_backup_2330`, Mon/Wed/Fri/Sun at 23:30 Asia/Tashkent).
 """
 
 from __future__ import annotations
 
+import html
 import inspect
 import logging
+import os
 import re
+import shutil
+import tempfile
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
+from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -894,12 +900,96 @@ class DailyChannelScheduler:
             misfire_grace_time=3600,
         )
 
+        # 7. Auto SQLite DB backup (Mon, Wed, Fri, Sun at 23:30 Asia/Tashkent)
+        self.scheduler.add_job(
+            self._auto_db_backup_job,
+            trigger=CronTrigger(
+                day_of_week="mon,wed,fri,sun",
+                hour=23,
+                minute=30,
+                second=0,
+                timezone=TIMEZONE_NAME,
+            ),
+            id="auto_db_backup_2330",
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+
         self.scheduler.start()
         self._is_running = True
         logger.info(
             "📅 DailyChannelScheduler started: 20:00 daily + 23:00 Dec + "
-            "Sun 21:00 digest + Fri 19:00 repo + Wed 19:00 quiz + Sat 19:00 poll (Asia/Tashkent)."
+            "Sun 21:00 digest + Fri 19:00 repo + Wed 19:00 quiz + Sat 19:00 poll + "
+            "Mon/Wed/Fri/Sun 23:30 auto-backup (Asia/Tashkent)."
         )
+
+    async def _auto_db_backup_job(self) -> None:
+        """Triggered Mon/Wed/Fri/Sun at 23:30 Asia/Tashkent to send an SQLite snapshot to ADMIN_ID."""
+        logger.info("⏰ Auto SQLite backup job (23:30 Asia/Tashkent) triggered...")
+        await self.run_auto_backup(manual=False)
+
+    async def run_auto_backup(
+        self,
+        *,
+        manual: bool = False,
+    ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+        """Create a safe SQLite snapshot via sqlite3 backup API, send it to ADMIN_ID, and remove temp file."""
+        now_dt = datetime.now(TZ_TASHKENT)
+        backup_name = f"auto_backup_content_queue_{now_dt.strftime('%Y-%m-%d_%H-%M')}.db"
+        tmp_dir = Path(tempfile.mkdtemp(prefix="auto_db_backup_"))
+        tmp_backup = tmp_dir / backup_name
+        label = "Qölda zaxira (/test_backup)" if manual else "Avtomatik zaxira (23:30)"
+
+        try:
+            self.db.create_backup(tmp_backup)
+            stats = self.db.get_backup_stats()
+            size_bytes = tmp_backup.stat().st_size
+            size_kb = size_bytes / 1024.0
+            caption = (
+                f"💾 <b>SQLite {label}</b>\n\n"
+                f"🕒 <b>Vaqt:</b> <code>{now_dt.strftime('%Y-%m-%d %H:%M:%S')} (+05)</code>\n"
+                f"📦 <b>Hajm:</b> <code>{size_kb:.1f} KB ({size_bytes} bayt)</code>\n"
+                f"📊 <b>20:00 postlar:</b> yuborilgan <b>{stats['cq_published']}</b> | navbatda <b>{stats['cq_pending']}</b>\n"
+                f"📅 <b>23:00 maxsus:</b> yuborilgan <b>{stats['sp_sent']}</b> | navbatda <b>{stats['sp_pending']}</b>\n"
+                f"📰 <b>Dayjest:</b> <b>{stats.get('wd_published', 0)}</b> | "
+                f"🧩 <b>Poll/Quiz:</b> <b>{stats.get('cp_total', 0)}</b> | "
+                f"📦 <b>Repo:</b> <b>{stats.get('rs_total', 0)}</b>\n\n"
+                f"<i>Kerak bölganda uşbu faylni <code>/import_db</code> bilan yuklang.</i>"
+            )
+            await self.bot.send_document(
+                chat_id=self.owner_id,
+                document=FSInputFile(tmp_backup, filename=backup_name),
+                caption=caption,
+                parse_mode="HTML",
+            )
+            logger.info(
+                f"💾 Auto DB backup '{backup_name}' sent to owner {self.owner_id} ({size_bytes} bytes)."
+            )
+            return True, f"✅ Zaxira nusxa ({backup_name}) şaxsiy çatga yuborildi!", {
+                "filename": backup_name,
+                "size_bytes": size_bytes,
+                "stats": stats,
+                "temp_path": str(tmp_backup),
+            }
+        except Exception as exc:
+            err_text = str(exc)
+            logger.error(f"❌ Auto DB backup failed: {err_text}")
+            try:
+                await self.bot.send_message(
+                    chat_id=self.owner_id,
+                    text=f"❌ <b>Avtomatik baza zaxirasida xatolik:</b>\n<code>{html.escape(err_text)}</code>",
+                    parse_mode="HTML",
+                )
+            except Exception:
+                pass
+            return False, f"Xatolik: {err_text}", None
+        finally:
+            try:
+                if tmp_backup.exists():
+                    os.remove(tmp_backup)
+            except OSError as exc_rm:
+                logger.warning(f"Failed to remove temp backup file {tmp_backup}: {exc_rm}")
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
     def shutdown(self) -> None:
         """Stop scheduler."""

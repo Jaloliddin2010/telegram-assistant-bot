@@ -172,6 +172,7 @@ def build_router(
             f"• <code>/reset_queue</code> — 30 kunlik rejani 1-kundan qayta tiklash\n\n"
             f"<b>Qo'shimcha va zaxira buyruqlar:</b>\n"
             f"• <code>/export_db</code> — SQLite bazani (.db) zaxira yuklab olish\n"
+            f"• <code>/test_backup</code> — Avtomatik zaxira (23:30) funksiyasini darhol sinash\n"
             f"• <code>/import_db</code> — .db fayldan bazani tiklash\n"
             f"• <code>/setchannel &lt;@kanal&gt;</code> — Kanalni ulash\n"
             f"• <code>/preview_post &lt;mavzu&gt;</code> — Bir martalik mavzuni ko'rib chiqish\n"
@@ -1128,6 +1129,13 @@ def build_router(
         replied_text = (replied.text or replied.caption or "").strip().lower() if replied else ""
         if "/import_db" in replied_text and message.document:
             await _process_db_import(message, bot, message.document)
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("test_backup"))
+    async def cmd_test_backup(message: Message, bot: Any) -> None:
+        sched = scheduler or DailyChannelScheduler(bot=bot, assistant=assistant, owner_id=owner_id, db=db)
+        ok, msg, _ = await sched.run_auto_backup(manual=True)
+        if not ok:
+            await message.answer(f"⚠️ {msg}")
 
     # 4f. Weekly AI Engineering Digest & Interactive Poll/Quiz Commands — Owner Only
     def _active_scheduler(bot: Any) -> DailyChannelScheduler:

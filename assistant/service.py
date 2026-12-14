@@ -613,6 +613,7 @@ class Assistant:
             "/quiz_now - Navbatdagi Python/AI Quizʼni kanalga çiqariş\n"
             "/poll_now - Navbatdagi Jamoa sörovnomasini kanalga çiqariş\n"
             "/export_db - SQLite bazani (.db) zaxira yuklab oliş\n"
+            "/test_backup - Avtomatik zaxira (Du/Çor/Jum/Yak 23:30) sinovi\n"
             "/import_db - .db fayldan bazani tiklash\n"
             "/setchannel <@kanal> - Kanalni ulash\n"
             "/post <mavzu> - Kanalga post chiqarish\n"

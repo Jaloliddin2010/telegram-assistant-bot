@@ -538,6 +538,7 @@ async def test_scheduler_registers_all_five_jobs_and_preserves_existing_progress
             "weekly_quiz_wednesday_1900",
             "weekly_poll_saturday_1900",
             "weekly_github_repo_spotlight",
+            "auto_db_backup_2330",
         }
         f_daily = {f.name: str(f) for f in jobs["daily_channel_post_2000"].trigger.fields}
         f_spec = {f.name: str(f) for f in jobs["december_special_post_2300"].trigger.fields}
@@ -545,6 +546,7 @@ async def test_scheduler_registers_all_five_jobs_and_preserves_existing_progress
         f_quiz = {f.name: str(f) for f in jobs["weekly_quiz_wednesday_1900"].trigger.fields}
         f_poll = {f.name: str(f) for f in jobs["weekly_poll_saturday_1900"].trigger.fields}
         f_repo = {f.name: str(f) for f in jobs["weekly_github_repo_spotlight"].trigger.fields}
+        f_bak = {f.name: str(f) for f in jobs["auto_db_backup_2330"].trigger.fields}
 
         assert f_daily["hour"] == "20" and f_daily["minute"] == "0"
         assert f_spec["hour"] == "23" and f_spec["minute"] == "0"
@@ -552,6 +554,7 @@ async def test_scheduler_registers_all_five_jobs_and_preserves_existing_progress
         assert f_quiz["day_of_week"] == "wed" and f_quiz["hour"] == "19" and f_quiz["minute"] == "0"
         assert f_poll["day_of_week"] == "sat" and f_poll["hour"] == "19" and f_poll["minute"] == "0"
         assert f_repo["day_of_week"] == "fri" and f_repo["hour"] == "19" and f_repo["minute"] == "0"
+        assert f_bak["day_of_week"] == "mon,wed,fri,sun" and f_bak["hour"] == "23" and f_bak["minute"] == "30"
     finally:
         scheduler.shutdown()
 
