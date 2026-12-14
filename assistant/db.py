@@ -1288,6 +1288,37 @@ class ContentQueueDB:
                     error_message TEXT
                 );
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS weekly_digests (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    digest_number INTEGER UNIQUE NOT NULL,
+                    title TEXT NOT NULL,
+                    content_html TEXT NOT NULL,
+                    sources_ok INTEGER NOT NULL DEFAULT 0,
+                    sources_total INTEGER NOT NULL DEFAULT 14,
+                    source_mode TEXT NOT NULL DEFAULT 'fallback',
+                    status TEXT NOT NULL DEFAULT 'published',
+                    published_at TEXT,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    error_message TEXT
+                );
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS channel_polls (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    poll_key TEXT UNIQUE NOT NULL,
+                    poll_type TEXT NOT NULL,
+                    question TEXT NOT NULL,
+                    options_json TEXT NOT NULL,
+                    correct_option_id INTEGER,
+                    explanation TEXT,
+                    telegram_poll_id TEXT,
+                    message_id INTEGER,
+                    channel_id TEXT,
+                    sent_at TEXT NOT NULL,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
             conn.commit()
 
         # Seed only if empty / missing dates, then migrate pending items non-destructively
@@ -1663,7 +1694,213 @@ class ContentQueueDB:
             "sp_pending": sp_pending,
             "sp_skipped": sp_skipped,
             "sp_failed": sp_failed,
+            **self._extra_stats_from_connection(conn),
         }
+
+    def _extra_stats_from_connection(self, conn: sqlite3.Connection) -> Dict[str, int]:
+        """Safely compute weekly_digests and channel_polls counts (compatible with legacy backups)."""
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table';").fetchall()
+        }
+        wd_published = 0
+        if "weekly_digests" in tables:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM weekly_digests WHERE status = 'published'"
+            ).fetchone()
+            wd_published = int(row[0]) if row else 0
+
+        cp_quiz = 0
+        cp_regular = 0
+        if "channel_polls" in tables:
+            for r in conn.execute(
+                "SELECT poll_type, COUNT(*) AS cnt FROM channel_polls GROUP BY poll_type"
+            ).fetchall():
+                if str(r[0]) == "quiz":
+                    cp_quiz = int(r[1])
+                elif str(r[0]) == "regular":
+                    cp_regular = int(r[1])
+
+        return {
+            "wd_published": wd_published,
+            "cp_total": cp_quiz + cp_regular,
+            "cp_quiz": cp_quiz,
+            "cp_regular": cp_regular,
+        }
+
+    # --- Weekly AI Engineering Digest (#01, #02, ...) ---
+
+    def get_next_digest_number(self) -> int:
+        """Return next sequential published digest number (#01, #02, ...)."""
+        with closing(self._get_connection()) as conn:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(digest_number), 0) FROM weekly_digests WHERE status = 'published'"
+            ).fetchone()
+            return int(row[0] if row else 0) + 1
+
+    def record_weekly_digest(
+        self,
+        *,
+        digest_number: int,
+        title: str,
+        content_html: str,
+        sources_ok: int,
+        sources_total: int,
+        source_mode: str = "fallback",
+        status: str = "published",
+        error_message: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Insert or update a weekly digest record in SQLite."""
+        now_str = self._now_tashkent_str()
+        pub_at = now_str if status == "published" else None
+        with closing(self._get_connection()) as conn:
+            conn.execute("""
+                INSERT INTO weekly_digests (
+                    digest_number, title, content_html, sources_ok, sources_total,
+                    source_mode, status, published_at, error_message
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(digest_number) DO UPDATE SET
+                    title = excluded.title,
+                    content_html = excluded.content_html,
+                    sources_ok = excluded.sources_ok,
+                    sources_total = excluded.sources_total,
+                    source_mode = excluded.source_mode,
+                    status = excluded.status,
+                    published_at = excluded.published_at,
+                    error_message = excluded.error_message
+            """, (
+                digest_number,
+                to_new_uzbek_alphabet(title),
+                content_html,
+                int(sources_ok),
+                int(sources_total),
+                source_mode,
+                status,
+                pub_at,
+                error_message,
+            ))
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM weekly_digests WHERE digest_number = ?",
+                (digest_number,),
+            ).fetchone()
+            return dict(row) if row else {}
+
+    def get_weekly_digests(self) -> List[Dict[str, Any]]:
+        """Return all stored weekly digests ordered by digest_number ascending."""
+        with closing(self._get_connection()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM weekly_digests ORDER BY digest_number ASC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_latest_weekly_digest(self) -> Optional[Dict[str, Any]]:
+        """Return the latest published weekly digest, if any."""
+        with closing(self._get_connection()) as conn:
+            row = conn.execute(
+                "SELECT * FROM weekly_digests WHERE status = 'published' "
+                "ORDER BY digest_number DESC LIMIT 1"
+            ).fetchone()
+            return dict(row) if row else None
+
+    # --- Channel Polls & Quizzes (duplicate-guarded) ---
+
+    def get_sent_poll_keys(self, poll_type: Optional[str] = None) -> set[str]:
+        """Return set of poll_key strings already published to the channel."""
+        with closing(self._get_connection()) as conn:
+            if poll_type:
+                rows = conn.execute(
+                    "SELECT poll_key FROM channel_polls WHERE poll_type = ?",
+                    (poll_type,),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT poll_key FROM channel_polls").fetchall()
+            return {str(r[0]) for r in rows}
+
+    def get_sent_poll_questions(self, poll_type: Optional[str] = None) -> set[str]:
+        """Return lowercased set of poll questions already published to the channel."""
+        with closing(self._get_connection()) as conn:
+            if poll_type:
+                rows = conn.execute(
+                    "SELECT question FROM channel_polls WHERE poll_type = ?",
+                    (poll_type,),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT question FROM channel_polls").fetchall()
+            return {str(r[0]).strip().lower() for r in rows}
+
+    def is_poll_sent(self, poll_key: str, question: str = "") -> bool:
+        """Check whether a poll_key or identical question was already published."""
+        norm_q = (question or "").strip().lower()
+        with closing(self._get_connection()) as conn:
+            if norm_q:
+                row = conn.execute(
+                    "SELECT 1 FROM channel_polls WHERE poll_key = ? OR LOWER(TRIM(question)) = ? LIMIT 1",
+                    (poll_key, norm_q),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT 1 FROM channel_polls WHERE poll_key = ? LIMIT 1",
+                    (poll_key,),
+                ).fetchone()
+            return row is not None
+
+    def record_sent_poll(
+        self,
+        *,
+        poll_key: str,
+        poll_type: str,
+        question: str,
+        options: List[str],
+        correct_option_id: Optional[int] = None,
+        explanation: Optional[str] = None,
+        telegram_poll_id: Optional[str] = None,
+        message_id: Optional[int] = None,
+        channel_id: Optional[str] = None,
+    ) -> bool:
+        """Atomically record a published poll/quiz; returns False if duplicate."""
+        import json as _json
+
+        norm_q = question.strip()
+        if self.is_poll_sent(poll_key, norm_q):
+            return False
+
+        now_str = self._now_tashkent_str()
+        with closing(self._get_connection()) as conn:
+            cursor = conn.execute("""
+                INSERT OR IGNORE INTO channel_polls (
+                    poll_key, poll_type, question, options_json,
+                    correct_option_id, explanation, telegram_poll_id,
+                    message_id, channel_id, sent_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                poll_key,
+                poll_type,
+                norm_q,
+                _json.dumps(list(options), ensure_ascii=False),
+                correct_option_id,
+                explanation,
+                str(telegram_poll_id) if telegram_poll_id is not None else None,
+                int(message_id) if isinstance(message_id, int) else None,
+                str(channel_id) if channel_id is not None else None,
+                now_str,
+            ))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def get_channel_polls(self, poll_type: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Return published channel polls ordered by sent time ascending."""
+        with closing(self._get_connection()) as conn:
+            if poll_type:
+                rows = conn.execute(
+                    "SELECT * FROM channel_polls WHERE poll_type = ? ORDER BY id ASC",
+                    (poll_type,),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM channel_polls ORDER BY id ASC").fetchall()
+            return [dict(r) for r in rows]
 
     def get_backup_stats(self) -> Dict[str, int]:
         """Return queue and special schedule counts from the active database."""

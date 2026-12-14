@@ -25,10 +25,12 @@ from aiogram.types import (
 
 from assistant.db import ContentQueueDB
 from assistant.html_formatter import (
+    TELEGRAM_MESSAGE_LIMIT,
     validate_and_format_html,
     validate_special_post_html,
     validate_unified_brand_post,
 )
+from assistant.polls import format_poll_preview_html
 from assistant.scheduler import DailyChannelScheduler, build_special_hitl_keyboard
 from assistant.service import Assistant
 
@@ -134,13 +136,23 @@ def build_router(
         nxt_info = f"#{nxt['day_number']} ({nxt['category']})" if nxt else "Tugagan"
         nxt_spec = db.get_next_pending_special_post()
         spec_info = f"{nxt_spec['target_date']} ({nxt_spec['post_type']})" if nxt_spec else "Tugagan"
+        stats = db.get_backup_stats()
+        next_digest = db.get_next_digest_number()
         await message.answer(
             f"📢 <b>Telegram Kanal Integratsiyasi</b>\n\n"
             f"• <b>Asosiy kanal:</b> <code>{chan}</code>\n"
-            f"• <b>Mijoz murojaatlari (CRM):</b> {leads} (Faqat shaxsiy botingizga)\n"
+            f"• <b>Mijoz murojaatlari (CRM):</b> {leads} (Faqat şaxsiy botingizga)\n"
             f"• <b>Post izohlariga avto-javob:</b> {comments}\n"
             f"• <b>20:00 Rejasidagi navbatdagi post:</b> {nxt_info}\n"
-            f"• <b>23:00 Dekabr maxsus posti:</b> {spec_info}\n\n"
+            f"• <b>23:00 Dekabr maxsus posti:</b> {spec_info}\n"
+            f"• <b>Yakşanba 21:00 AI Dayjest:</b> navbat #{next_digest:02d} (çiqarilgan: {stats.get('wd_published', 0)})\n"
+            f"• <b>Poll / Quiz (Çor/Şan 19:00):</b> quiz {stats.get('cp_quiz', 0)} | sörovnoma {stats.get('cp_regular', 0)}\n\n"
+            f"<b>Haftalik Dayjest &amp; Interaktiv Poll buyruqlari:</b>\n"
+            f"• <code>/digest_preview</code> — Navbatdagi Haftalik AI Dayjestni köriş\n"
+            f"• <code>/digest_now</code> — Haftalik AI Dayjestni darhol kanalga çiqariş\n"
+            f"• <code>/poll_preview [quiz|regular]</code> — Navbatdagi Quiz / sörovnomani köriş\n"
+            f"• <code>/quiz_now</code> — Navbatdagi Python/AI Quizʼni kanalga yuboriş\n"
+            f"• <code>/poll_now</code> — Navbatdagi Jamoa sörovnomasini kanalga yuboriş\n\n"
             f"<b>Dekabr 23:00 Avto-Jadval buyruqlari (11 sana):</b>\n"
             f"• <code>/special</code> — Dekabr 2026 (23:00 avto-post) ro'yxati\n"
             f"• <code>/preview_special [YYYY-MM-DD]</code> — Postni oldindan ko'rish (qo'lda)\n"
@@ -1105,6 +1117,97 @@ def build_router(
         replied_text = (replied.text or replied.caption or "").strip().lower() if replied else ""
         if "/import_db" in replied_text and message.document:
             await _process_db_import(message, bot, message.document)
+
+    # 4f. Weekly AI Engineering Digest & Interactive Poll/Quiz Commands — Owner Only
+    def _active_scheduler(bot: Any) -> DailyChannelScheduler:
+        return scheduler or DailyChannelScheduler(bot=bot, assistant=assistant, owner_id=owner_id, db=db)
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("digest_preview"))
+    async def cmd_digest_preview(message: Message, bot: Any) -> None:
+        wait_msg = await message.answer(
+            "⏳ <i>7 yönaliş (14 manba) böyiça Haftalik AI Dayjest tayyorlanmoqda...</i>",
+            parse_mode="HTML",
+        )
+        sched = _active_scheduler(bot)
+        try:
+            digest_num, _, html_out, source_mode, report = await sched.build_weekly_digest(use_ai=True)
+            info = (
+                f"📰 <b>AI Dayjest #{digest_num:02d} Preview</b> (kanalga yuborilmadi)\n"
+                f"📡 <b>Faol manbalar:</b> <code>{report.ok_sources}/{report.total_sources}</code> | "
+                f"<b>Yozuvlar:</b> <code>{report.total_items}</code> | "
+                f"<b>Hajm:</b> <code>{len(html_out)}/{TELEGRAM_MESSAGE_LIMIT}</code> | "
+                f"<b>Manba:</b> <code>{source_mode}</code>"
+            )
+            try:
+                await wait_msg.edit_text(info, parse_mode="HTML")
+            except Exception:
+                await message.answer(info, parse_mode="HTML")
+            await message.answer(
+                html_out,
+                parse_mode="HTML",
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
+        except Exception as exc:
+            err_safe = html.escape(str(exc))
+            await wait_msg.edit_text(
+                f"❌ <b>Dayjest preview xatoligi:</b> <code>{err_safe}</code>",
+                parse_mode="HTML",
+            )
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("digest_now"))
+    async def cmd_digest_now(message: Message, bot: Any) -> None:
+        wait_msg = await message.answer(
+            "⏳ <i>Haftalik AI Dayjest yiğilib kanalga çiqarilmoqda...</i>",
+            parse_mode="HTML",
+        )
+        sched = _active_scheduler(bot)
+        ok, msg, data = await sched.publish_weekly_digest(dry_run=False, use_ai=True)
+        if ok and data:
+            reply_text = (
+                f"{msg}\n"
+                f"📡 <b>Manbalar:</b> <code>{data['sources_ok']}/{data['sources_total']}</code> | "
+                f"<b>Hajm:</b> <code>{data['char_count']}/{TELEGRAM_MESSAGE_LIMIT}</code>"
+            )
+        else:
+            reply_text = f"❌ {html.escape(msg)}"
+        try:
+            await wait_msg.edit_text(reply_text, parse_mode="HTML")
+        except Exception:
+            await message.answer(reply_text, parse_mode="HTML")
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("poll_preview"))
+    async def cmd_poll_preview(message: Message, bot: Any) -> None:
+        parts = (message.text or "").split(maxsplit=1)
+        filter_arg = parts[1].strip().lower() if len(parts) > 1 else ""
+        sched = _active_scheduler(bot)
+
+        types_to_show = []
+        if filter_arg in ("quiz",):
+            types_to_show = ["quiz"]
+        elif filter_arg in ("regular", "poll", "sorovnoma"):
+            types_to_show = ["regular"]
+        else:
+            types_to_show = ["quiz", "regular"]
+
+        for p_type in types_to_show:
+            item = sched.get_next_poll_item(p_type)
+            if not item:
+                label = "Quiz" if p_type == "quiz" else "Jamoa sörovnomasi"
+                await message.answer(f"⚠️ {label} bankida yangi (yuborilmagan) savol qolmadi.")
+            else:
+                await message.answer(format_poll_preview_html(item), parse_mode="HTML")
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("quiz_now"))
+    async def cmd_quiz_now(message: Message, bot: Any) -> None:
+        sched = _active_scheduler(bot)
+        ok, msg, _ = await sched.publish_next_poll("quiz")
+        await message.answer(msg if ok else f"⚠️ {msg}")
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("poll_now"))
+    async def cmd_poll_now(message: Message, bot: Any) -> None:
+        sched = _active_scheduler(bot)
+        ok, msg, _ = await sched.publish_next_poll("regular")
+        await message.answer(msg if ok else f"⚠️ {msg}")
 
     # 5. Callback query handler for post actions
     @router.callback_query(F.data.startswith("post:"))

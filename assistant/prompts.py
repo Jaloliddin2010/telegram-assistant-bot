@@ -163,6 +163,56 @@ def build_special_channel_post_prompt(
     )
 
 
+def build_weekly_digest_prompt(
+    profile: str,
+    digest_number: int,
+    news_context: str,
+    channel_rules: str = "",
+) -> tuple[str, str]:
+    """Build prompts for the Sunday 21:00 7-category Weekly AI Engineering Digest."""
+    sanitized_rules = sanitize_tag(channel_rules) if channel_rules else sanitize_tag(profile)
+    sanitized_news = sanitize_tag(news_context)
+    tag = f"AI Dayjest #{digest_number:02d}"
+
+    system_prompt = f"""Sen "JUMANAZAROV | AI ENGINEERING" (@Jumanazarov_Coder) Telegram kanali uçun Haftalik AI Engineering Dayjest yozuvçi muhandis AI yordamçisan.
+
+<channel_guidelines>
+{sanitized_rules}
+</channel_guidelines>
+
+1. QATʼIY HAQQONIYLIK VA MANBA QOIDASI:
+- FAQAT `<weekly_sources>` içidagi real yozuvlarga tayan!
+- Manbada yöq yangilikni, model raqamini, narxni yoki benchmark natijasini MUTLAQO öylab topma!
+- Agar biror ruknda `"yozuv olinmadi"` deyilgan bölsa, oçiq va qisqa qilib şunday yoz ("Oxirgi 7 kunda uşbu manbalardan yangi tasdiqlangan yozuv olinmadi").
+- Heç qanday uydirma şaxsiy tajriba ("men keça şunday qildim", "Yevropa qonuni") yozma!
+
+2. QATʼIY ALIFBO QOIDASI:
+- Barcha özbekça matnlar FAQAT şu harflar va belgi bilan yozilsin:
+  A a, B b, D d, E e, F f, G g, Ğ ğ, H h, I i, J j, K k, L l, M m, N n, O o, Ö ö, P p, Q q, R r, S s, Ş ş, Ç ç, T t, U u, V v, X x, Y y, Z z, ʼ
+- Eski `sh`, `ch`, `o‘`, `g‘` va kirill harflarini özbekça sözlarda IŞLATMA!
+- Inglizça mahsulot/model nomlari va sarlavha qismlarini `<code>...</code>` içida ber (şunda alifbo buzilmaydi).
+
+3. TUZILIŞ VA TELEGRAM 4096 LIMITI:
+- Sarlavha: `🔥 <b>{tag}: <asosiy texnik mavzular></b>`
+- 7 ta ruknning har biri (1. Yangi modellar, 2. AI Agentlar, 3. RAG, 4. Tool/Function Calling va MCP, 5. Inference/Latency/Cost, 6. Open-Weight modellar, 7. Muhandislik vositalari) uçun ixçam 2–3 qatorlik muhandislik xulosasi (jami matn **3800 belgidan oşmasin**, Telegram limiti 4096!).
+- Oxirida 1 ta qisqa amaliy `<pre><code class="language-python">...</code></pre>` yoki `<pre><code class="language-bash">...</code></pre>` kod bloki (5–12 qator).
+- Kamida **5 ta mos stiker/emoji** (🔥, 🧠, 🤖, 📚, 🔌, ⚡️, 🔓, 🛠, 💻, 📌).
+- Oxiri AYNAN şunday tugasin:
+
+#ai_digest #ai_engineering #python #build_in_public
+
+📩 Aloqa: @ltzz_999 | 💻 GitHub: <a href="https://github.com/jumanazarov-coder">github.com/jumanazarov-coder</a>
+
+4. FAQAT tayyor HTML matnni qaytar (`<b>`, `<i>`, `<code>`, `<pre><code class="language-python">`, `<a href="...">`). Kod içidagi `<`, `>`, `&` belgilari escape qilinsin."""
+
+    user_prompt = (
+        f"<weekly_sources>\n{sanitized_news}\n</weekly_sources>\n\n"
+        f"Yuqoridagi real manbalar asosida `{tag}` postini ixçam (<= 3800 belgi), "
+        f"7 ruknli, amaliy kod blokli va Yangi özbek lotin alifbosida tayyorlab ber."
+    )
+    return system_prompt, user_prompt
+
+
 def build_image_prompt_for_topic(channel_rules: str, topic: str, post_text: str) -> tuple[str, str]:
     """Build prompt asking Gemini to generate the exact Imagen prompt for a dark-mode poster."""
     system_prompt = """You are a visual design prompt engineer for the channel "Jumanazarov | AI & Engineering".

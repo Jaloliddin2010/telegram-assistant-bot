@@ -33,6 +33,7 @@ from assistant.prompts import (
     build_special_channel_post_prompt,
     build_system_prompt,
     build_user_prompt,
+    build_weekly_digest_prompt,
 )
 from assistant.store import (
     ChannelStore,
@@ -279,6 +280,22 @@ class Assistant:
             topic,
             post_type,
             target_date,
+            channel_rules=rules,
+        )
+        return await self.generator.generate(sys_p, usr_p)
+
+    async def generate_weekly_digest(
+        self,
+        digest_number: int,
+        news_context: str,
+    ) -> str:
+        """Generate a 7-category Weekly AI Engineering Digest grounded strictly in fetched sources."""
+        profile = read_profile(self.settings.profile_path)
+        rules = self.read_channel_rules()
+        sys_p, usr_p = build_weekly_digest_prompt(
+            profile,
+            digest_number,
+            news_context,
             channel_rules=rules,
         )
         return await self.generator.generate(sys_p, usr_p)
@@ -585,9 +602,14 @@ class Assistant:
             "📢 Telegram Kanal buyruqlari:\n"
             "/channel - Kanal sozlamalari va holati\n"
             "/special - Dekabr 2026 (23:00 avto-post) 11 ta maxsus post rejasi\n"
-            "/preview_special - Dekabr maxsus postini oldindan ko'rish (qo'lda)\n"
+            "/preview_special - Dekabr maxsus postini oldindan köriş (qölda)\n"
             "/queue - Har kungi 20:00 (30 kunlik) reja\n"
-            "/export_db - SQLite bazani (.db) zaxira yuklab olish\n"
+            "/digest_preview - Haftalik AI Dayjestni oldindan köriş (Yakşanba 21:00)\n"
+            "/digest_now - Haftalik AI Dayjestni darhol kanalga çiqariş\n"
+            "/poll_preview - Navbatdagi Quiz va sörovnomani köriş (Çor/Şan 19:00)\n"
+            "/quiz_now - Navbatdagi Python/AI Quizʼni kanalga çiqariş\n"
+            "/poll_now - Navbatdagi Jamoa sörovnomasini kanalga çiqariş\n"
+            "/export_db - SQLite bazani (.db) zaxira yuklab oliş\n"
             "/import_db - .db fayldan bazani tiklash\n"
             "/setchannel <@kanal> - Kanalni ulash\n"
             "/post <mavzu> - Kanalga post chiqarish\n"

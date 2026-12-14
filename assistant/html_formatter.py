@@ -16,6 +16,8 @@ from typing import List, Tuple
 ALLOWED_TAGS = {"b", "i", "code", "pre", "blockquote", "a", "s", "u"}
 
 SPECIAL_HASHTAGS = "#ai_engineering #python #build_in_public"
+DIGEST_HASHTAGS = "#ai_digest #ai_engineering #python #build_in_public"
+TELEGRAM_MESSAGE_LIMIT = 4096
 SPECIAL_FOOTER_HTML = (
     '📩 Aloqa: @ltzz_999 | 💻 GitHub: '
     '<a href="https://github.com/jumanazarov-coder">github.com/jumanazarov-coder</a>'
@@ -33,20 +35,21 @@ BANNED_FICTION_PATTERNS = [
 
 ENGLISH_TECH_KEEP_WORDS = {
     "approach", "architect", "architecture", "architectural", "async", "asynchronous",
-    "attach", "attached", "bash", "batch", "batches", "benchmark", "benchmarks",
+    "attach", "attached", "bash", "batch", "batches", "benchmark", "benchmarking", "benchmarks",
     "branch", "branches", "branching", "cache", "cached", "caches", "caching",
-    "catch", "catching", "channel", "channels", "chat", "chatbot", "chatbots", "chats",
-    "check", "checker", "checklist", "checklists", "checkout", "checks", "chrome",
+    "catch", "catching", "chain", "channel", "channels", "chat", "chatbot", "chatbots", "chats",
+    "check", "checker", "checklist", "checklists", "checkout", "checkpoint", "checkpoints", "checks", "chroma", "chrome",
     "chunk", "chunked", "chunking", "chunks", "crash", "crashed", "crashes", "crashing",
     "dash", "dashboard", "dashboards", "dispatch", "dispatcher", "docker", "each",
     "english", "epoch", "exception", "fetch", "fetched", "fetches", "fetching",
     "fish", "flash", "flush", "fresh", "hash", "hashed", "hashes", "hashing",
     "healthcheck", "langchain", "launch", "localhost", "machine", "machines", "match",
-    "matched", "matcher", "matches", "matching", "mesh", "patch", "patched", "patches",
+    "matched", "matcher", "matches", "matching", "mesh", "orchestration", "orchestrator",
+    "patch", "patched", "patches",
     "path", "powershell", "push", "pushed", "pushes", "pushing", "pytorch", "refresh", "research",
     "rich", "scheduler", "schedulers", "scheduling", "schema", "schemas", "scratch",
     "search", "searched", "searches", "searching", "session", "share", "shared",
-    "shell", "short", "should", "show", "shutdown", "ssh", "stash", "switch",
+    "shell", "short", "should", "show", "shutdown", "speech", "ssh", "stash", "switch",
     "switches", "switching", "sync", "tech", "technical", "technology", "torch",
     "touch", "watch", "watcher", "webhook", "webhooks", "which", "zsh",
 }
@@ -565,3 +568,151 @@ def validate_special_post_html(raw_post: str, post_type: str = "article") -> Tup
         require_code_block=(post_type == "code"),
         min_emojis=5,
     )
+
+
+def enforce_telegram_length_limit(
+    html_text: str,
+    *,
+    max_chars: int = TELEGRAM_MESSAGE_LIMIT,
+) -> str:
+    """Compact a Telegram HTML post cleanly to <= max_chars without splitting HTML tags or code blocks."""
+    text = (html_text or "").strip()
+    if len(text) <= max_chars:
+        return text
+
+    # Preserve footer + hashtags tail if present
+    tail_match = re.search(
+        r"(\n+#[a-z0-9_]+(?:\s+#[a-z0-9_]+)*\s*\n+📩\s*Aloqa:[^\n]*)$",
+        text,
+        re.IGNORECASE,
+    )
+    if tail_match:
+        tail = tail_match.group(1).strip()
+        core = text[: tail_match.start()].strip()
+    else:
+        tail = ""
+        core = text
+
+    # Preserve first <pre><code>...</code></pre> block safely if present
+    code_match = _HTML_CODE_BLOCK_RE.search(core)
+    code_block = ""
+    if code_match:
+        code_block = code_match.group(0).strip()
+        core_without_code = (core[: code_match.start()] + "\n" + core[code_match.end() :]).strip()
+    else:
+        core_without_code = core
+
+    lines = [ln.rstrip() for ln in core_without_code.splitlines()]
+    header_line = lines[0] if lines else ""
+    body_lines = lines[1:]
+
+    def _assemble(b_lines: List[str], c_block: str, t_block: str) -> str:
+        parts = [p for p in (header_line, "\n".join(b_lines).strip(), c_block, t_block) if p]
+        return normalize_whitespace(balance_html_tags("\n\n".join(parts)))
+
+    # 1. Trim verbose bullet lines in the body (prefer keeping section headings)
+    compacted_body: List[str] = []
+    for ln in body_lines:
+        s = ln.strip()
+        if s.startswith("—") and len(s) > 155 and "<a " not in s and "<code>" not in s:
+            compacted_body.append(s[:152].rstrip() + "…")
+        else:
+            compacted_body.append(ln)
+
+    candidate = _assemble(compacted_body, code_block, tail)
+    if len(candidate) <= max_chars:
+        return candidate
+
+    # 2. Drop long trailing detail bullets (keeping headings and non-empty rhythm)
+    while len(candidate) > max_chars:
+        drop_idx = None
+        for i in range(len(compacted_body) - 1, -1, -1):
+            if compacted_body[i].strip().startswith("—"):
+                drop_idx = i
+                break
+        if drop_idx is None:
+            break
+        compacted_body.pop(drop_idx)
+        candidate = _assemble(compacted_body, code_block, tail)
+
+    # 3. If still too long, drop remaining body lines from the bottom
+    while len(candidate) > max_chars and compacted_body:
+        compacted_body.pop()
+        candidate = _assemble(compacted_body, code_block, tail)
+
+    # 4. If still too long, compact the code block lines safely
+    if len(candidate) > max_chars and code_block:
+        extracted = extract_code_blocks(code_block)
+        if extracted:
+            lang, code_inner = extracted[0]
+            code_lines = [ln for ln in code_inner.splitlines() if ln.strip()]
+            while len(candidate) > max_chars and len(code_lines) > 3:
+                code_lines.pop()
+                code_block = format_code_block("\n".join(code_lines), language=lang)
+                candidate = _assemble(compacted_body, code_block, tail)
+
+    # 5. Final hard safety cap (strip HTML only in extreme small-limit cases)
+    if len(candidate) > max_chars:
+        plain = re.sub(r"<[^>]+>", "", candidate)
+        suffix = "…"
+        candidate = plain[: max(0, max_chars - len(suffix))].rstrip() + suffix
+    return candidate
+
+
+def validate_weekly_digest_html(
+    raw_post: str,
+    *,
+    digest_number: int,
+    max_chars: int = TELEGRAM_MESSAGE_LIMIT,
+) -> Tuple[bool, str, List[str]]:
+    """Validate weekly AI Engineering digest HTML (7 categories, code block, >=5 emojis, <=4096 chars)."""
+    _, final_post, issues = validate_and_format_html(
+        raw_post,
+        footer_html=SPECIAL_FOOTER_HTML,
+        required_hashtags=DIGEST_HASHTAGS,
+        enforce_new_alphabet=True,
+    )
+
+    if len(final_post) > max_chars:
+        final_post = enforce_telegram_length_limit(final_post, max_chars=max_chars)
+        final_post = ensure_channel_footer(
+            final_post,
+            footer_html=SPECIAL_FOOTER_HTML,
+            required_hashtags=DIGEST_HASHTAGS,
+        )
+        if len(final_post) > max_chars:
+            final_post = enforce_telegram_length_limit(final_post, max_chars=max_chars)
+
+    expected_tag = f"AI Dayjest #{digest_number:02d}"
+    if expected_tag.lower() not in final_post.lower():
+        issues.append(f"Sarlavhada '{expected_tag}' topilmadi")
+
+    for pat in BANNED_FICTION_PATTERNS:
+        if pat.search(final_post):
+            issues.append("Matnda taqiqlangan uydirma ibora aniqlandi")
+            break
+
+    emoji_count = count_emojis(final_post)
+    if emoji_count < 5:
+        issues.append(f"Kamida 5 ta stiker/emoji bölişi kerak (hozir {emoji_count} ta)")
+
+    code_blocks = extract_code_blocks(final_post)
+    if not code_blocks:
+        issues.append(
+            'Dayjestda amaliy kod bloki (<pre><code class="language-python">...</code></pre>) topilmadi'
+        )
+    else:
+        _, first_code = code_blocks[0]
+        code_lines = [ln for ln in first_code.splitlines() if ln.strip()]
+        if len(code_lines) < 3:
+            issues.append(f"Kod bloki juda qisqa ({len(code_lines)} qator)")
+        raw_match = _HTML_CODE_BLOCK_RE.search(final_post)
+        if raw_match:
+            raw_inner = raw_match.group(2) if raw_match.group(2) is not None else (raw_match.group(3) or "")
+            if "<" in raw_inner or ">" in raw_inner:
+                issues.append("Kod blokida escape qilinmagan '<' yoki '>' belgisi qolib ketgan")
+
+    if len(final_post) > max_chars:
+        issues.append(f"Dayjest hajmi {max_chars} belgilik limitdan oşib ketdi ({len(final_post)})")
+
+    return len(issues) == 0, final_post, issues

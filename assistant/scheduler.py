@@ -1,21 +1,21 @@
-"""Automated daily scheduler for Telegram channel posts.
+"""Automated Telegram channel scheduler (`Asia/Tashkent` / UTC+5).
 
-Supports two independent Asia/Tashkent (+05) pipelines in APScheduler sharing
-one unified @Jumanazarov_Coder brand style, New Uzbek Latin alphabet enforcement,
-practical code blocks, and >= 5 emojis:
-1. Daily 20:00 pipeline pulling from `content_queue` (30-day queue, AI-generated or
-   curated fallback from the next pending day without resetting progress).
-2. Special December 2026 23:00 pipeline pulling from `scheduled_special_posts`
-   (11 specific dates, duplicate-guarded via SQLite atomic claims, published
-   directly to @Jumanazarov_Coder without approval prompts).
+Supports five independent APScheduler jobs sharing the unified @Jumanazarov_Coder
+brand style, New Uzbek Latin alphabet enforcement, practical code blocks, and >= 5 emojis:
+1. Daily 20:00 pipeline pulling from `content_queue` (30-day queue, resumes from next pending day).
+2. Special December 2026 23:00 pipeline pulling from `scheduled_special_posts` (11 specific dates).
+3. Weekly Sunday 21:00 AI Engineering Digest (`weekly_ai_news_digest`, 7 categories / 14 sources, <=4096 chars).
+4. Weekly Wednesday 19:00 Python/AI Engineering Quiz (`weekly_quiz_wednesday_1900`, `type="quiz"`).
+5. Weekly Saturday 19:00 Community Survey (`weekly_poll_saturday_1900`, `type="regular"`).
 """
 
 from __future__ import annotations
 
 import inspect
 import logging
+import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -23,8 +23,21 @@ from apscheduler.triggers.cron import CronTrigger
 
 from assistant.db import ContentQueueDB
 from assistant.html_formatter import (
+    TELEGRAM_MESSAGE_LIMIT,
+    enforce_telegram_length_limit,
     to_new_uzbek_alphabet,
     validate_unified_brand_post,
+    validate_weekly_digest_html,
+)
+from assistant.news_fetcher import (
+    WeeklyDigestReport,
+    build_digest_fallback_html,
+    fetch_weekly_ai_news,
+)
+from assistant.polls import (
+    PollItem,
+    pick_next_unsent_poll,
+    send_poll_to_channel,
 )
 
 logger = logging.getLogger("scheduler")
@@ -78,13 +91,22 @@ def build_special_hitl_keyboard(target_date: str) -> InlineKeyboardMarkup:
 
 
 class DailyChannelScheduler:
-    """Manages both daily 20:00 and December 2026 23:00 automatic channel publishing pipelines."""
+    """Manages daily 20:00, Dec 23:00, Sunday 21:00 digest, and Wed/Sat 19:00 poll schedules."""
 
-    def __init__(self, bot: Any, assistant: Any, owner_id: int, db: Optional[ContentQueueDB] = None):
+    def __init__(
+        self,
+        bot: Any,
+        assistant: Any,
+        owner_id: int,
+        db: Optional[ContentQueueDB] = None,
+        *,
+        news_fetcher: Optional[Callable[[], Awaitable[WeeklyDigestReport]]] = None,
+    ):
         self.bot = bot
         self.assistant = assistant
         self.owner_id = owner_id
         self.db = db or ContentQueueDB()
+        self.news_fetcher = news_fetcher or fetch_weekly_ai_news
         self.scheduler = AsyncIOScheduler(timezone=TIMEZONE_NAME)
         self._is_running = False
 
@@ -448,8 +470,261 @@ class DailyChannelScheduler:
         logger.info(f"⏰ 23:00 Asia/Tashkent check running for {today_str}...")
         await self.trigger_special_post(target_date=today_str, dry_run=False, use_ai=True)
 
+    async def _weekly_digest_job(self) -> None:
+        """Triggered every Sunday at 21:00 Asia/Tashkent by APScheduler."""
+        logger.info("⏰ Sunday 21:00 Asia/Tashkent weekly AI digest triggered...")
+        await self.publish_weekly_digest(dry_run=False, use_ai=True)
+
+    async def _weekly_quiz_job(self) -> None:
+        """Triggered every Wednesday at 19:00 Asia/Tashkent by APScheduler."""
+        logger.info("⏰ Wednesday 19:00 Asia/Tashkent quiz poll triggered...")
+        await self.publish_next_poll("quiz")
+
+    async def _weekly_regular_poll_job(self) -> None:
+        """Triggered every Saturday at 19:00 Asia/Tashkent by APScheduler."""
+        logger.info("⏰ Saturday 19:00 Asia/Tashkent community poll triggered...")
+        await self.publish_next_poll("regular")
+
+    def _extract_digest_title(self, html_text: str, digest_number: int) -> str:
+        first_line = (html_text or "").strip().splitlines()[0] if (html_text or "").strip() else ""
+        plain = re.sub(r"<[^>]+>", "", first_line).strip()
+        return plain or f"🔥 AI Dayjest #{digest_number:02d}"
+
+    async def build_weekly_digest(
+        self,
+        *,
+        use_ai: bool = True,
+        report: Optional[WeeklyDigestReport] = None,
+    ) -> Tuple[int, str, str, str, WeeklyDigestReport]:
+        """Fetch 7-category AI news and build a validated <=4096-char weekly digest."""
+        digest_number = self.db.get_next_digest_number()
+        active_report = report if report is not None else await self.news_fetcher()
+        news_context = active_report.to_prompt_context()
+
+        if use_ai and hasattr(self.assistant, "generate_weekly_digest"):
+            try:
+                res = self.assistant.generate_weekly_digest(
+                    digest_number=digest_number,
+                    news_context=news_context,
+                )
+                raw_ai = await res if inspect.isawaitable(res) else res
+                if isinstance(raw_ai, str) and raw_ai.strip():
+                    is_valid, formatted_ai, issues = validate_weekly_digest_html(
+                        raw_ai,
+                        digest_number=digest_number,
+                        max_chars=TELEGRAM_MESSAGE_LIMIT,
+                    )
+                    if is_valid:
+                        return (
+                            digest_number,
+                            self._extract_digest_title(formatted_ai, digest_number),
+                            formatted_ai,
+                            "gemini",
+                            active_report,
+                        )
+                    logger.warning(
+                        f"Weekly digest AI draft failed validation ({issues}), using grounded fallback."
+                    )
+            except Exception as exc:
+                logger.warning(f"Weekly digest AI error ({exc}), using grounded fallback.")
+
+        fallback_html = build_digest_fallback_html(
+            digest_number,
+            active_report,
+            max_chars=TELEGRAM_MESSAGE_LIMIT,
+        )
+        fallback_html = enforce_telegram_length_limit(fallback_html, max_chars=TELEGRAM_MESSAGE_LIMIT)
+        return (
+            digest_number,
+            self._extract_digest_title(fallback_html, digest_number),
+            fallback_html,
+            "fallback",
+            active_report,
+        )
+
+    async def publish_weekly_digest(
+        self,
+        *,
+        dry_run: bool = False,
+        use_ai: bool = True,
+        report: Optional[WeeklyDigestReport] = None,
+    ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+        """Build and publish (or preview) the Weekly AI Engineering Digest (#XX)."""
+        digest_number, title, final_html, source_mode, active_report = await self.build_weekly_digest(
+            use_ai=use_ai,
+            report=report,
+        )
+
+        payload = {
+            "digest_number": digest_number,
+            "title": title,
+            "html": final_html,
+            "source_mode": source_mode,
+            "sources_ok": active_report.ok_sources,
+            "sources_total": active_report.total_sources,
+            "total_items": active_report.total_items,
+            "char_count": len(final_html),
+        }
+
+        if dry_run:
+            return True, f"[DRY-RUN] AI Dayjest #{digest_number:02d} tayyor", payload
+
+        chan = self._resolve_special_channel()
+        try:
+            sent_msg = await self.bot.send_message(
+                chat_id=chan,
+                text=final_html,
+                parse_mode="HTML",
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
+            post_link = _build_channel_post_link(sent_msg, chan)
+            self.db.record_weekly_digest(
+                digest_number=digest_number,
+                title=title,
+                content_html=final_html,
+                sources_ok=active_report.ok_sources,
+                sources_total=active_report.total_sources,
+                source_mode=source_mode,
+                status="published",
+            )
+            payload["post_link"] = post_link
+
+            link_line = (
+                f'🔗 <b>Havola:</b> <a href="{post_link}">Kanaldagi dayjestni oçiş</a>'
+                if post_link
+                else f"📢 <b>Kanal:</b> <code>{chan}</code>"
+            )
+            try:
+                await self.bot.send_message(
+                    chat_id=self.owner_id,
+                    text=(
+                        f"🔥 <b>AI Dayjest #{digest_number:02d} kanalga joylandi!</b>\n"
+                        f"📡 <b>Manbalar:</b> <code>{active_report.ok_sources}/{active_report.total_sources}</code> | "
+                        f"📝 <b>Hajm:</b> <code>{len(final_html)}/{TELEGRAM_MESSAGE_LIMIT}</code> | "
+                        f"⚙️ <b>Rejim:</b> <code>{source_mode}</code>\n"
+                        f"{link_line}"
+                    ),
+                    parse_mode="HTML",
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
+                )
+            except Exception as exc_notify:
+                logger.warning(f"Failed to notify owner after weekly digest: {exc_notify}")
+
+            return True, f"✅ AI Dayjest #{digest_number:02d} kanalga muvaffaqiyatli çiqarildi!", payload
+        except Exception as exc:
+            err_text = str(exc)
+            logger.error(f"❌ Failed to publish weekly digest #{digest_number:02d}: {err_text}")
+            self.db.record_weekly_digest(
+                digest_number=digest_number,
+                title=title,
+                content_html=final_html,
+                sources_ok=active_report.ok_sources,
+                sources_total=active_report.total_sources,
+                source_mode=source_mode,
+                status="failed",
+                error_message=err_text,
+            )
+            try:
+                await self.bot.send_message(
+                    chat_id=self.owner_id,
+                    text=f"❌ <b>AI Dayjest #{digest_number:02d} çiqarişda xatolik:</b>\n<code>{err_text}</code>",
+                    parse_mode="HTML",
+                )
+            except Exception:
+                pass
+            return False, f"Xatolik: {err_text}", payload
+
+    def get_next_poll_item(self, poll_type: str) -> Optional[PollItem]:
+        """Return next unsent 'quiz' or 'regular' poll item without repeating sent questions."""
+        sent_keys = self.db.get_sent_poll_keys(poll_type=poll_type)
+        sent_questions = self.db.get_sent_poll_questions(poll_type=poll_type)
+        return pick_next_unsent_poll(poll_type, sent_keys, sent_questions)
+
+    async def publish_next_poll(
+        self,
+        poll_type: str,
+        *,
+        dry_run: bool = False,
+    ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+        """Publish the next unsent quiz or regular community poll to the channel via bot.send_poll."""
+        item = self.get_next_poll_item(poll_type)
+        if not item:
+            label = "Quiz" if poll_type == "quiz" else "Jamoa sörovnomasi"
+            msg = f"⚠️ {label} bankidagi barça savollar allaqaçon yuborilgan (takrorlanmaslik saqlandi)."
+            logger.warning(msg)
+            return False, msg, None
+
+        payload: Dict[str, Any] = {
+            "poll_key": item.poll_key,
+            "poll_type": item.poll_type,
+            "question": item.question,
+            "options": list(item.options),
+            "correct_option_id": item.correct_option_id,
+            "explanation": item.explanation,
+        }
+        if dry_run:
+            return True, f"[DRY-RUN] {item.poll_type} tayyor: {item.poll_key}", payload
+
+        chan = self._resolve_special_channel()
+        try:
+            sent_msg = await send_poll_to_channel(self.bot, chan, item)
+            tg_poll = getattr(sent_msg, "poll", None)
+            tg_poll_id = getattr(tg_poll, "id", None)
+            msg_id = getattr(sent_msg, "message_id", None)
+            post_link = _build_channel_post_link(sent_msg, chan)
+
+            recorded = self.db.record_sent_poll(
+                poll_key=item.poll_key,
+                poll_type=item.poll_type,
+                question=item.question,
+                options=list(item.options),
+                correct_option_id=item.correct_option_id,
+                explanation=item.explanation,
+                telegram_poll_id=tg_poll_id,
+                message_id=msg_id,
+                channel_id=str(chan),
+            )
+            payload["telegram_poll_id"] = tg_poll_id
+            payload["message_id"] = msg_id
+            payload["post_link"] = post_link
+            payload["recorded"] = recorded
+
+            label = "Quiz" if item.poll_type == "quiz" else "Jamoa sörovnomasi"
+            link_line = (
+                f'\n🔗 <b>Havola:</b> <a href="{post_link}">Kanalda köriş</a>'
+                if post_link
+                else f"\n📢 <b>Kanal:</b> <code>{chan}</code>"
+            )
+            try:
+                await self.bot.send_message(
+                    chat_id=self.owner_id,
+                    text=(
+                        f"✅ <b>{label} kanalga joylandi!</b>\n"
+                        f"🔑 <b>ID:</b> <code>{item.poll_key}</code>\n"
+                        f"❓ <i>{item.question}</i>{link_line}"
+                    ),
+                    parse_mode="HTML",
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
+                )
+            except Exception as exc_notify:
+                logger.warning(f"Failed to notify owner after poll publish: {exc_notify}")
+
+            return True, f"✅ {label} ({item.poll_key}) kanalga muvaffaqiyatli çiqarildi!", payload
+        except Exception as exc:
+            err_text = str(exc)
+            logger.error(f"❌ Failed to publish poll {item.poll_key}: {err_text}")
+            try:
+                await self.bot.send_message(
+                    chat_id=self.owner_id,
+                    text=f"❌ <b>Poll ({item.poll_key}) çiqarişda xatolik:</b>\n<code>{err_text}</code>",
+                    parse_mode="HTML",
+                )
+            except Exception:
+                pass
+            return False, f"Xatolik: {err_text}", payload
+
     def start(self) -> None:
-        """Start APScheduler with daily 20:00 and December 23:00 Tashkent cron triggers."""
+        """Start APScheduler with daily 20:00, Dec 23:00, Sunday 21:00 digest, and Wed/Sat 19:00 polls."""
         if self._is_running:
             return
 
@@ -471,10 +746,38 @@ class DailyChannelScheduler:
             misfire_grace_time=3600,
         )
 
+        # 3. Sunday 21:00 Weekly AI Engineering Digest
+        self.scheduler.add_job(
+            self._weekly_digest_job,
+            trigger=CronTrigger(day_of_week="sun", hour=21, minute=0, second=0, timezone=TIMEZONE_NAME),
+            id="weekly_ai_news_digest",
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+
+        # 4. Wednesday 19:00 Python / AI Engineering Quiz
+        self.scheduler.add_job(
+            self._weekly_quiz_job,
+            trigger=CronTrigger(day_of_week="wed", hour=19, minute=0, second=0, timezone=TIMEZONE_NAME),
+            id="weekly_quiz_wednesday_1900",
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+
+        # 5. Saturday 19:00 Community Regular Poll
+        self.scheduler.add_job(
+            self._weekly_regular_poll_job,
+            trigger=CronTrigger(day_of_week="sat", hour=19, minute=0, second=0, timezone=TIMEZONE_NAME),
+            id="weekly_poll_saturday_1900",
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+
         self.scheduler.start()
         self._is_running = True
         logger.info(
-            "📅 DailyChannelScheduler started: 20:00 daily queue + 23:00 Dec 2026 auto-publish schedule (Asia/Tashkent)."
+            "📅 DailyChannelScheduler started: 20:00 daily + 23:00 Dec + "
+            "Sun 21:00 digest + Wed 19:00 quiz + Sat 19:00 poll (Asia/Tashkent)."
         )
 
     def shutdown(self) -> None:
