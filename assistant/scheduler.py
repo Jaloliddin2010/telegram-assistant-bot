@@ -7,6 +7,7 @@ brand style, New Uzbek Latin alphabet enforcement, practical code blocks, and >=
 3. Weekly Sunday 21:00 AI Engineering Digest (`weekly_ai_news_digest`, 7 categories / 14 sources, <=4096 chars).
 4. Weekly Wednesday 19:00 Python/AI Engineering Quiz (`weekly_quiz_wednesday_1900`, `type="quiz"`).
 5. Weekly Saturday 19:00 Community Survey (`weekly_poll_saturday_1900`, `type="regular"`).
+6. Weekly Friday 19:00 '1 daqiqalik GitHub topilmasi' (`weekly_github_repo_spotlight`).
 """
 
 from __future__ import annotations
@@ -37,8 +38,15 @@ from assistant.news_fetcher import (
 )
 from assistant.polls import (
     PollItem,
+    format_poll_results_html,
     pick_next_unsent_poll,
     send_poll_to_channel,
+)
+from assistant.repo_spotlight import (
+    RepoSpotlight,
+    RepoUrlFetcher,
+    format_repo_spotlight_html,
+    select_next_repo_spotlight,
 )
 
 logger = logging.getLogger("scheduler")
@@ -92,7 +100,7 @@ def build_special_hitl_keyboard(target_date: str) -> InlineKeyboardMarkup:
 
 
 class DailyChannelScheduler:
-    """Manages daily 20:00, Dec 23:00, Sunday 21:00 digest, and Wed/Sat 19:00 poll schedules."""
+    """Manages daily 20:00, Dec 23:00, Sun 21:00 digest, Fri 19:00 repo spotlight, and Wed/Sat 19:00 polls."""
 
     def __init__(
         self,
@@ -102,12 +110,14 @@ class DailyChannelScheduler:
         db: Optional[ContentQueueDB] = None,
         *,
         news_fetcher: Optional[Callable[[], Awaitable[WeeklyDigestReport]]] = None,
+        repo_fetcher: Optional[RepoUrlFetcher] = None,
     ):
         self.bot = bot
         self.assistant = assistant
         self.owner_id = owner_id
         self.db = db or ContentQueueDB()
         self.news_fetcher = news_fetcher or fetch_weekly_ai_news
+        self.repo_fetcher = repo_fetcher
         self.scheduler = AsyncIOScheduler(timezone=TIMEZONE_NAME)
         self._is_running = False
 
@@ -486,6 +496,104 @@ class DailyChannelScheduler:
         logger.info("⏰ Saturday 19:00 Asia/Tashkent community poll triggered...")
         await self.publish_next_poll("regular")
 
+    async def _weekly_repo_spotlight_job(self) -> None:
+        """Triggered every Friday at 19:00 Asia/Tashkent by APScheduler."""
+        logger.info("⏰ Friday 19:00 Asia/Tashkent GitHub repo spotlight triggered...")
+        await self.publish_next_repo_spotlight(dry_run=False, use_github_api=True)
+
+    async def select_next_repo(
+        self,
+        *,
+        use_github_api: bool = True,
+    ) -> Optional[RepoSpotlight]:
+        """Select the next unsent open-source Python/AI Engineering repository."""
+        sent_repos = self.db.get_sent_repo_names()
+        return await select_next_repo_spotlight(
+            sent_repos,
+            use_github_api=use_github_api,
+            url_fetcher=self.repo_fetcher,
+        )
+
+    async def publish_next_repo_spotlight(
+        self,
+        *,
+        dry_run: bool = False,
+        use_github_api: bool = True,
+    ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+        """Publish (or preview) 1 unsent '1 daqiqalik GitHub topilmasi' post to the channel."""
+        repo = await self.select_next_repo(use_github_api=use_github_api)
+        if not repo:
+            msg = "⚠️ Repo bankidagi barça repozitoriylar allaqaçon yuborilgan."
+            logger.warning(msg)
+            return False, msg, None
+
+        html_out = format_repo_spotlight_html(repo)
+        payload: Dict[str, Any] = {
+            "repo_full_name": repo.repo_full_name,
+            "url": repo.url,
+            "install_cmd": repo.install_cmd,
+            "stars": repo.stars,
+            "source_mode": repo.source_mode,
+            "html": html_out,
+        }
+        if dry_run:
+            return True, f"[DRY-RUN] GitHub topilmasi tayyor: {repo.repo_full_name}", payload
+
+        chan = self._resolve_special_channel()
+        try:
+            sent_msg = await self.bot.send_message(
+                chat_id=chan,
+                text=html_out,
+                parse_mode="HTML",
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
+            msg_id = getattr(sent_msg, "message_id", None)
+            post_link = _build_channel_post_link(sent_msg, chan)
+            self.db.record_sent_repo(
+                repo_full_name=repo.repo_full_name,
+                url=repo.url,
+                install_cmd=repo.install_cmd,
+                stars=repo.stars,
+                source_mode=repo.source_mode,
+                message_id=msg_id,
+                channel_id=str(chan),
+            )
+            payload["post_link"] = post_link
+            payload["message_id"] = msg_id
+
+            link_line = (
+                f'\n🔗 <b>Havola:</b> <a href="{post_link}">Kanalda köriş</a>'
+                if post_link
+                else f"\n📢 <b>Kanal:</b> <code>{chan}</code>"
+            )
+            try:
+                await self.bot.send_message(
+                    chat_id=self.owner_id,
+                    text=(
+                        f"📦 <b>GitHub topilmasi kanalga joylandi!</b>\n"
+                        f"🔹 <b>Repo:</b> <code>{repo.repo_full_name}</code> | "
+                        f"⚙️ <b>Manba:</b> <code>{repo.source_mode}</code>{link_line}"
+                    ),
+                    parse_mode="HTML",
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
+                )
+            except Exception as exc_notify:
+                logger.warning(f"Failed to notify owner after repo spotlight: {exc_notify}")
+
+            return True, f"✅ GitHub topilmasi ({repo.repo_full_name}) kanalga çiqarildi!", payload
+        except Exception as exc:
+            err_text = str(exc)
+            logger.error(f"❌ Failed to publish repo spotlight {repo.repo_full_name}: {err_text}")
+            try:
+                await self.bot.send_message(
+                    chat_id=self.owner_id,
+                    text=f"❌ <b>GitHub topilmasi ({repo.repo_full_name}) xatoligi:</b>\n<code>{err_text}</code>",
+                    parse_mode="HTML",
+                )
+            except Exception:
+                pass
+            return False, f"Xatolik: {err_text}", payload
+
     def _extract_digest_title(self, html_text: str, digest_number: int) -> str:
         first_line = (html_text or "").strip().splitlines()[0] if (html_text or "").strip() else ""
         plain = re.sub(r"<[^>]+>", "", first_line).strip()
@@ -596,6 +704,8 @@ class DailyChannelScheduler:
                 if post_link
                 else f"📢 <b>Kanal:</b> <code>{chan}</code>"
             )
+            poll_summary = self.db.get_poll_results_summary()
+            poll_block = f"\n\n{format_poll_results_html(poll_summary)}" if poll_summary else ""
             try:
                 await self.bot.send_message(
                     chat_id=self.owner_id,
@@ -604,7 +714,7 @@ class DailyChannelScheduler:
                         f"📡 <b>Manbalar:</b> <code>{active_report.ok_sources}/{active_report.total_sources}</code> | "
                         f"📝 <b>Hajm:</b> <code>{len(final_html)}/{TELEGRAM_MESSAGE_LIMIT}</code> | "
                         f"⚙️ <b>Rejim:</b> <code>{source_mode}</code>\n"
-                        f"{link_line}"
+                        f"{link_line}{poll_block}"
                     ),
                     parse_mode="HTML",
                     link_preview_options=LinkPreviewOptions(is_disabled=True),
@@ -775,11 +885,20 @@ class DailyChannelScheduler:
             misfire_grace_time=3600,
         )
 
+        # 6. Friday 19:00 '1 daqiqalik GitHub topilmasi'
+        self.scheduler.add_job(
+            self._weekly_repo_spotlight_job,
+            trigger=CronTrigger(day_of_week="fri", hour=19, minute=0, second=0, timezone=TIMEZONE_NAME),
+            id="weekly_github_repo_spotlight",
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+
         self.scheduler.start()
         self._is_running = True
         logger.info(
             "📅 DailyChannelScheduler started: 20:00 daily + 23:00 Dec + "
-            "Sun 21:00 digest + Wed 19:00 quiz + Sat 19:00 poll (Asia/Tashkent)."
+            "Sun 21:00 digest + Fri 19:00 repo + Wed 19:00 quiz + Sat 19:00 poll (Asia/Tashkent)."
         )
 
     def shutdown(self) -> None:

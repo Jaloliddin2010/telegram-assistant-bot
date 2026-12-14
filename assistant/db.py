@@ -1315,10 +1315,40 @@ class ContentQueueDB:
                     telegram_poll_id TEXT,
                     message_id INTEGER,
                     channel_id TEXT,
+                    votes_json TEXT,
+                    total_voters INTEGER NOT NULL DEFAULT 0,
+                    sent_at TEXT NOT NULL,
+                    updated_at TEXT,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS repo_spotlights (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    repo_full_name TEXT UNIQUE NOT NULL,
+                    url TEXT NOT NULL,
+                    install_cmd TEXT NOT NULL,
+                    stars INTEGER,
+                    source_mode TEXT NOT NULL DEFAULT 'curated',
+                    message_id INTEGER,
+                    channel_id TEXT,
                     sent_at TEXT NOT NULL,
                     created_at TEXT DEFAULT CURRENT_TIMESTAMP
                 );
             """)
+            # Non-destructive upgrade for pre-existing channel_polls tables
+            cp_cols = {
+                row[1]
+                for row in conn.execute("PRAGMA table_info(channel_polls);").fetchall()
+            }
+            if "votes_json" not in cp_cols:
+                conn.execute("ALTER TABLE channel_polls ADD COLUMN votes_json TEXT;")
+            if "total_voters" not in cp_cols:
+                conn.execute(
+                    "ALTER TABLE channel_polls ADD COLUMN total_voters INTEGER NOT NULL DEFAULT 0;"
+                )
+            if "updated_at" not in cp_cols:
+                conn.execute("ALTER TABLE channel_polls ADD COLUMN updated_at TEXT;")
             conn.commit()
 
         # Seed only if empty / missing dates, then migrate pending items non-destructively
@@ -1721,11 +1751,17 @@ class ContentQueueDB:
                 elif str(r[0]) == "regular":
                     cp_regular = int(r[1])
 
+        rs_total = 0
+        if "repo_spotlights" in tables:
+            row_rs = conn.execute("SELECT COUNT(*) FROM repo_spotlights").fetchone()
+            rs_total = int(row_rs[0]) if row_rs else 0
+
         return {
             "wd_published": wd_published,
             "cp_total": cp_quiz + cp_regular,
             "cp_quiz": cp_quiz,
             "cp_regular": cp_regular,
+            "rs_total": rs_total,
         }
 
     # --- Weekly AI Engineering Digest (#01, #02, ...) ---
@@ -1900,6 +1936,144 @@ class ContentQueueDB:
                 ).fetchall()
             else:
                 rows = conn.execute("SELECT * FROM channel_polls ORDER BY id ASC").fetchall()
+            return [dict(r) for r in rows]
+
+    def update_poll_votes(
+        self,
+        *,
+        telegram_poll_id: str,
+        option_votes: List[int],
+        total_voters: int,
+    ) -> bool:
+        """Persist live Telegram poll vote counts for a stored poll_id."""
+        import json as _json
+
+        now_str = self._now_tashkent_str()
+        clean_votes = [max(0, int(v)) for v in option_votes]
+        clean_total = max(0, int(total_voters))
+        with closing(self._get_connection()) as conn:
+            cursor = conn.execute("""
+                UPDATE channel_polls
+                SET votes_json = ?, total_voters = ?, updated_at = ?
+                WHERE telegram_poll_id = ?
+            """, (
+                _json.dumps(clean_votes),
+                clean_total,
+                now_str,
+                str(telegram_poll_id),
+            ))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def get_latest_regular_poll(self) -> Optional[Dict[str, Any]]:
+        """Return the latest sent Saturday community regular poll with decoded options/votes."""
+        import json as _json
+
+        with closing(self._get_connection()) as conn:
+            row = conn.execute(
+                "SELECT * FROM channel_polls WHERE poll_type = 'regular' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if not row:
+                return None
+            data = dict(row)
+            options = _json.loads(data.get("options_json") or "[]")
+            raw_votes = data.get("votes_json")
+            votes = _json.loads(raw_votes) if raw_votes else [0] * len(options)
+            if len(votes) < len(options):
+                votes.extend([0] * (len(options) - len(votes)))
+            data["options"] = options
+            data["votes"] = [int(v) for v in votes[: len(options)]]
+            return data
+
+    def get_poll_results_summary(self) -> Optional[Dict[str, Any]]:
+        """Compute ranked vote counts, percentages, and winner(s) for the latest regular poll."""
+        poll = self.get_latest_regular_poll()
+        if not poll:
+            return None
+        options = poll["options"]
+        votes = poll["votes"]
+        total_sum = sum(votes)
+        total_voters = max(int(poll.get("total_voters") or 0), total_sum)
+
+        rows = []
+        for idx, opt in enumerate(options):
+            v = votes[idx]
+            pct = (v * 100.0 / total_sum) if total_sum > 0 else 0.0
+            rows.append({"index": idx, "text": opt, "votes": v, "percent": pct})
+
+        max_votes = max(votes) if votes else 0
+        winners = [r for r in rows if max_votes > 0 and r["votes"] == max_votes]
+        return {
+            "poll_key": poll["poll_key"],
+            "telegram_poll_id": poll.get("telegram_poll_id"),
+            "message_id": poll.get("message_id"),
+            "question": poll["question"],
+            "sent_at": poll.get("sent_at"),
+            "updated_at": poll.get("updated_at"),
+            "total_voters": total_voters,
+            "total_votes": total_sum,
+            "rows": rows,
+            "winners": winners,
+            "is_tie": len(winners) > 1,
+        }
+
+    # --- Weekly GitHub Repo Spotlights (Friday 19:00, duplicate-guarded) ---
+
+    def get_sent_repo_names(self) -> set[str]:
+        """Return lowercased set of GitHub owner/repo names already published."""
+        with closing(self._get_connection()) as conn:
+            rows = conn.execute("SELECT repo_full_name FROM repo_spotlights").fetchall()
+            return {str(r[0]).strip().lower() for r in rows}
+
+    def is_repo_sent(self, repo_full_name: str) -> bool:
+        """Check whether owner/repo was already sent to the channel."""
+        with closing(self._get_connection()) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM repo_spotlights WHERE LOWER(TRIM(repo_full_name)) = ? LIMIT 1",
+                (repo_full_name.strip().lower(),),
+            ).fetchone()
+            return row is not None
+
+    def record_sent_repo(
+        self,
+        *,
+        repo_full_name: str,
+        url: str,
+        install_cmd: str,
+        stars: Optional[int] = None,
+        source_mode: str = "curated",
+        message_id: Optional[int] = None,
+        channel_id: Optional[str] = None,
+    ) -> bool:
+        """Atomically persist a published GitHub spotlight; returns False on duplicate."""
+        clean_name = repo_full_name.strip()
+        if self.is_repo_sent(clean_name):
+            return False
+        now_str = self._now_tashkent_str()
+        with closing(self._get_connection()) as conn:
+            cursor = conn.execute("""
+                INSERT OR IGNORE INTO repo_spotlights (
+                    repo_full_name, url, install_cmd, stars,
+                    source_mode, message_id, channel_id, sent_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                clean_name,
+                url.strip(),
+                install_cmd.strip(),
+                stars,
+                source_mode,
+                int(message_id) if isinstance(message_id, int) else None,
+                str(channel_id) if channel_id is not None else None,
+                now_str,
+            ))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def get_repo_spotlights(self) -> List[Dict[str, Any]]:
+        """Return published GitHub repo spotlights ordered ascending."""
+        with closing(self._get_connection()) as conn:
+            rows = conn.execute("SELECT * FROM repo_spotlights ORDER BY id ASC").fetchall()
             return [dict(r) for r in rows]
 
     def get_backup_stats(self) -> Dict[str, int]:

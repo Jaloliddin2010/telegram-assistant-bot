@@ -31,13 +31,13 @@ from assistant.html_formatter import (
     validate_special_post_html,
     validate_unified_brand_post,
 )
-from assistant.polls import format_poll_preview_html
+from assistant.polls import format_poll_preview_html, format_poll_results_html
 from assistant.scheduler import DailyChannelScheduler, build_special_hitl_keyboard
 from assistant.service import Assistant
 
 logger = logging.getLogger("assistant")
 
-ALLOWED_UPDATES = ["message", "business_connection", "business_message", "callback_query", "channel_post"]
+ALLOWED_UPDATES = ["message", "business_connection", "business_message", "callback_query", "channel_post", "poll"]
 
 
 def parse_target_chat(chan: Any) -> int | str:
@@ -147,11 +147,15 @@ def build_router(
             f"• <b>20:00 Rejasidagi navbatdagi post:</b> {nxt_info}\n"
             f"• <b>23:00 Dekabr maxsus posti:</b> {spec_info}\n"
             f"• <b>Yakşanba 21:00 AI Dayjest:</b> navbat #{next_digest:02d} (çiqarilgan: {stats.get('wd_published', 0)})\n"
+            f"• <b>Juma 19:00 GitHub topilmasi:</b> çiqarilgan {stats.get('rs_total', 0)} ta\n"
             f"• <b>Poll / Quiz (Çor/Şan 19:00):</b> quiz {stats.get('cp_quiz', 0)} | sörovnoma {stats.get('cp_regular', 0)}\n\n"
-            f"<b>Haftalik Dayjest &amp; Interaktiv Poll buyruqlari:</b>\n"
+            f"<b>Haftalik Dayjest, GitHub &amp; Poll buyruqlari:</b>\n"
             f"• <code>/digest_preview</code> — Navbatdagi Haftalik AI Dayjestni köriş\n"
             f"• <code>/digest_now</code> — Haftalik AI Dayjestni darhol kanalga çiqariş\n"
+            f"• <code>/repo_preview</code> — Navbatdagi GitHub topilmasini köriş\n"
+            f"• <code>/repo_now</code> — GitHub topilmasini darhol kanalga çiqariş\n"
             f"• <code>/poll_preview [quiz|regular]</code> — Navbatdagi Quiz / sörovnomani köriş\n"
+            f"• <code>/poll_results</code> — Şanba sörovnomasi ğolibini köriş\n"
             f"• <code>/quiz_now</code> — Navbatdagi Python/AI Quizʼni kanalga yuboriş\n"
             f"• <code>/poll_now</code> — Navbatdagi Jamoa sörovnomasini kanalga yuboriş\n\n"
             f"<b>Dekabr 23:00 Avto-Jadval buyruqlari (11 sana):</b>\n"
@@ -1209,6 +1213,52 @@ def build_router(
         sched = _active_scheduler(bot)
         ok, msg, _ = await sched.publish_next_poll("regular")
         await message.answer(msg if ok else f"⚠️ {msg}")
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("poll_results"))
+    async def cmd_poll_results(message: Message) -> None:
+        summary = db.get_poll_results_summary()
+        await message.answer(format_poll_results_html(summary), parse_mode="HTML")
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("repo_preview"))
+    async def cmd_repo_preview(message: Message, bot: Any) -> None:
+        sched = _active_scheduler(bot)
+        ok, msg, data = await sched.publish_next_repo_spotlight(dry_run=True, use_github_api=True)
+        if not ok or not data:
+            await message.answer(f"⚠️ {msg}")
+            return
+        await message.answer(
+            f"📦 <b>Preview (kanalga yuborilmadi):</b> <code>{html.escape(data['repo_full_name'])}</code> "
+            f"| <code>{data['source_mode']}</code>",
+            parse_mode="HTML",
+        )
+        await message.answer(
+            data["html"],
+            parse_mode="HTML",
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("repo_now"))
+    async def cmd_repo_now(message: Message, bot: Any) -> None:
+        sched = _active_scheduler(bot)
+        ok, msg, _ = await sched.publish_next_repo_spotlight(dry_run=False, use_github_api=True)
+        await message.answer(msg if ok else f"⚠️ {msg}")
+
+    # 4g. Telegram Poll Vote Tracking Update Handler
+    @router.poll()
+    async def handle_poll_update(poll: Any) -> None:
+        poll_id = getattr(poll, "id", None)
+        options = getattr(poll, "options", None) or []
+        total_voters = int(getattr(poll, "total_voter_count", 0) or 0)
+        if not poll_id:
+            return
+        votes = [int(getattr(opt, "voter_count", 0) or 0) for opt in options]
+        updated = db.update_poll_votes(
+            telegram_poll_id=str(poll_id),
+            option_votes=votes,
+            total_voters=total_voters,
+        )
+        if updated:
+            logger.info(f"Updated poll votes for poll_id={poll_id}: votes={votes}, total={total_voters}")
 
     # 5. Callback query handler for post actions
     @router.callback_query(F.data.startswith("post:"))

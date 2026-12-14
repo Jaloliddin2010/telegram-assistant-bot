@@ -422,6 +422,45 @@ def format_poll_preview_html(item: PollItem) -> str:
     return "\n".join(lines)
 
 
+def format_poll_results_html(summary: Optional[dict[str, Any]]) -> str:
+    """Format Saturday regular poll vote counts, percentages, and winner in New Uzbek Latin HTML."""
+    if not summary:
+        return "⚠️ Hali kanalga yuborilgan Şanba sörovnomasi topilmadi."
+
+    lines = [
+        "📊 <b>Şanba Sörovnomasi Natijalari</b>",
+        f"❓ <b>Savol:</b> {html.escape(str(summary['question']))}",
+        f"👥 <b>Jami ovoz berganlar:</b> <code>{int(summary['total_voters'])}</code>",
+        "",
+    ]
+
+    winner_indices = {w["index"] for w in summary.get("winners", [])}
+    for row in summary.get("rows", []):
+        marker = "🏆" if row["index"] in winner_indices else "▫️"
+        lines.append(
+            f"{marker} {html.escape(str(row['text']))} — "
+            f"<b>{int(row['votes'])}</b> ovoz (<code>{float(row['percent']):.1f}%</code>)"
+        )
+
+    lines.append("")
+    winners = summary.get("winners", [])
+    if not winners:
+        lines.append("ℹ️ Hozirça ovozlar qayd etilmagan (<code>@dp.poll()</code> update kelganda yangilanadi).")
+    elif summary.get("is_tie"):
+        names = ", ".join(html.escape(str(w["text"])) for w in winners)
+        pct = float(winners[0]["percent"])
+        lines.append(
+            f"🤝 <b>Durang:</b> {names} (har biri {int(winners[0]['votes'])} ovoz, <code>{pct:.1f}%</code>)"
+        )
+    else:
+        win = winners[0]
+        lines.append(
+            f"🥇 <b>Ğolib mavzu:</b> <b>{html.escape(str(win['text']))}</b> "
+            f"({int(win['votes'])} ovoz, <code>{float(win['percent']):.1f}%</code>)"
+        )
+    return "\n".join(lines)
+
+
 async def send_poll_to_channel(
     bot: Any,
     chat_id: Any,

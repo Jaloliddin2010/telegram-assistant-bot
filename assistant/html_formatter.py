@@ -17,6 +17,7 @@ ALLOWED_TAGS = {"b", "i", "code", "pre", "blockquote", "a", "s", "u"}
 
 SPECIAL_HASHTAGS = "#ai_engineering #python #build_in_public"
 DIGEST_HASHTAGS = "#ai_digest #ai_engineering #python #build_in_public"
+REPO_HASHTAGS = "#github #python #ai_engineering #open_source"
 DIGEST_RECOMMENDED_MAX_CHARS = 2200
 TELEGRAM_MESSAGE_LIMIT = 4096
 SPECIAL_FOOTER_HTML = (
@@ -720,5 +721,50 @@ def validate_weekly_digest_html(
         issues.append(
             f"Dayjest hajmi tavsiya etilgan {recommended_max_chars} belgi chegarasidan oşdi ({len(final_post)})"
         )
+
+    return len(issues) == 0, final_post, issues
+
+
+def validate_repo_spotlight_html(
+    raw_post: str,
+    *,
+    max_chars: int = TELEGRAM_MESSAGE_LIMIT,
+) -> Tuple[bool, str, List[str]]:
+    """Validate '1 daqiqalik GitHub topilmasi' HTML post (bash + python blocks, >=5 emojis, New Uzbek Latin)."""
+    _, final_post, issues = validate_and_format_html(
+        raw_post,
+        footer_html=SPECIAL_FOOTER_HTML,
+        required_hashtags=REPO_HASHTAGS,
+        enforce_new_alphabet=True,
+    )
+
+    if "1 daqiqalik github topilmasi" not in final_post.lower():
+        issues.append("Sarlavhada '1 daqiqalik GitHub topilmasi' topilmadi")
+
+    if "github.com/" not in final_post.lower():
+        issues.append("Haqiqiy GitHub havolasi topilmadi")
+
+    for pat in BANNED_FICTION_PATTERNS:
+        if pat.search(final_post):
+            issues.append("Matnda taqiqlangan uydirma ibora aniqlandi")
+            break
+
+    emoji_count = count_emojis(final_post)
+    if emoji_count < 5:
+        issues.append(f"Kamida 5 ta stiker/emoji bölişi kerak (hozir {emoji_count} ta)")
+
+    bash_blocks = extract_code_blocks(final_post, language="bash")
+    python_blocks = extract_code_blocks(final_post, language="python")
+    if not bash_blocks:
+        issues.append('Örnatiş buyruği (<pre><code class="language-bash">...</code></pre>) topilmadi')
+    if not python_blocks:
+        issues.append('Python namunasi (<pre><code class="language-python">...</code></pre>) topilmadi')
+    else:
+        py_lines = [ln for ln in python_blocks[0][1].splitlines() if ln.strip()]
+        if len(py_lines) < 3:
+            issues.append(f"Python kod bloki juda qisqa ({len(py_lines)} qator)")
+
+    if len(final_post) > max_chars:
+        issues.append(f"Post hajmi {max_chars} belgilik limitdan oşib ketdi ({len(final_post)})")
 
     return len(issues) == 0, final_post, issues
