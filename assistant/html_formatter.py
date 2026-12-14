@@ -17,6 +17,7 @@ ALLOWED_TAGS = {"b", "i", "code", "pre", "blockquote", "a", "s", "u"}
 
 SPECIAL_HASHTAGS = "#ai_engineering #python #build_in_public"
 DIGEST_HASHTAGS = "#ai_digest #ai_engineering #python #build_in_public"
+DIGEST_RECOMMENDED_MAX_CHARS = 2200
 TELEGRAM_MESSAGE_LIMIT = 4096
 SPECIAL_FOOTER_HTML = (
     '📩 Aloqa: @ltzz_999 | 💻 GitHub: '
@@ -664,8 +665,9 @@ def validate_weekly_digest_html(
     *,
     digest_number: int,
     max_chars: int = TELEGRAM_MESSAGE_LIMIT,
+    recommended_max_chars: int = DIGEST_RECOMMENDED_MAX_CHARS,
 ) -> Tuple[bool, str, List[str]]:
-    """Validate weekly AI Engineering digest HTML (7 categories, code block, >=5 emojis, <=4096 chars)."""
+    """Validate concise Weekly AI Engineering Digest HTML (top 4-5 items, code block, >=5 emojis, <=2200 rec / <=4096 limit)."""
     _, final_post, issues = validate_and_format_html(
         raw_post,
         footer_html=SPECIAL_FOOTER_HTML,
@@ -714,5 +716,9 @@ def validate_weekly_digest_html(
 
     if len(final_post) > max_chars:
         issues.append(f"Dayjest hajmi {max_chars} belgilik limitdan oşib ketdi ({len(final_post)})")
+    elif recommended_max_chars and len(final_post) > recommended_max_chars:
+        issues.append(
+            f"Dayjest hajmi tavsiya etilgan {recommended_max_chars} belgi chegarasidan oşdi ({len(final_post)})"
+        )
 
     return len(issues) == 0, final_post, issues

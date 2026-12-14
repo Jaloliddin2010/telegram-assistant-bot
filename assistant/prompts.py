@@ -169,7 +169,7 @@ def build_weekly_digest_prompt(
     news_context: str,
     channel_rules: str = "",
 ) -> tuple[str, str]:
-    """Build prompts for the Sunday 21:00 7-category Weekly AI Engineering Digest."""
+    """Build prompts for the concise Sunday 21:00 Weekly AI Engineering Digest (top 4-5 highlights, 1200-1800 chars)."""
     sanitized_rules = sanitize_tag(channel_rules) if channel_rules else sanitize_tag(profile)
     sanitized_news = sanitize_tag(news_context)
     tag = f"AI Dayjest #{digest_number:02d}"
@@ -180,22 +180,24 @@ def build_weekly_digest_prompt(
 {sanitized_rules}
 </channel_guidelines>
 
-1. QATʼIY HAQQONIYLIK VA MANBA QOIDASI:
-- FAQAT `<weekly_sources>` içidagi real yozuvlarga tayan!
-- Manbada yöq yangilikni, model raqamini, narxni yoki benchmark natijasini MUTLAQO öylab topma!
-- Agar biror ruknda `"yozuv olinmadi"` deyilgan bölsa, oçiq va qisqa qilib şunday yoz ("Oxirgi 7 kunda uşbu manbalardan yangi tasdiqlangan yozuv olinmadi").
-- Heç qanday uydirma şaxsiy tajriba ("men keça şunday qildim", "Yevropa qonuni") yozma!
+1. QATʼIY HAQQONIYLIK VA SARALAŞ QOIDASI:
+- `<weekly_sources>` içida 14 ta manbadan yiğilgan yozuvlar bor — ularning HAMMASINI postga tiqma!
+- Içidan FAQAT eng muhim, amaliy va eng kuçli **4–5 ta sara yangilikni** tanlab ol (barça 7 ta ruknni majburan sanaş şart emas; turli yönalişlardan sarala).
+- Manbada yöq yangilik, model raqami, narx yoki benchmark natijasini MUTLAQO öylab topma!
+- Agar manbalardan tasdiqlangan yangilik juda kam yoki 0 ta bölsa, faqat real holatni qisqa va oçiq yoz (uydirma yozma!).
+- Heç qanday uydirma şaxsiy tajriba ("men keça şunday qildim", "Yevropa qonuni") qöşma!
 
 2. QATʼIY ALIFBO QOIDASI:
 - Barcha özbekça matnlar FAQAT şu harflar va belgi bilan yozilsin:
   A a, B b, D d, E e, F f, G g, Ğ ğ, H h, I i, J j, K k, L l, M m, N n, O o, Ö ö, P p, Q q, R r, S s, Ş ş, Ç ç, T t, U u, V v, X x, Y y, Z z, ʼ
 - Eski `sh`, `ch`, `o‘`, `g‘` va kirill harflarini özbekça sözlarda IŞLATMA!
-- Inglizça mahsulot/model nomlari va sarlavha qismlarini `<code>...</code>` içida ber (şunda alifbo buzilmaydi).
+- Inglizça mahsulot/model nomlari va asl sarlavha qismlarini `<code>...</code>` içida ber (şunda alifbo buzilmaydi).
 
-3. TUZILIŞ VA TELEGRAM 4096 LIMITI:
-- Sarlavha: `🔥 <b>{tag}: <asosiy texnik mavzular></b>`
-- 7 ta ruknning har biri (1. Yangi modellar, 2. AI Agentlar, 3. RAG, 4. Tool/Function Calling va MCP, 5. Inference/Latency/Cost, 6. Open-Weight modellar, 7. Muhandislik vositalari) uçun ixçam 2–3 qatorlik muhandislik xulosasi (jami matn **3800 belgidan oşmasin**, Telegram limiti 4096!).
-- Oxirida 1 ta qisqa amaliy `<pre><code class="language-python">...</code></pre>` yoki `<pre><code class="language-bash">...</code></pre>` kod bloki (5–12 qator).
+3. IXÇAM FORMAT (1200–1800 BELGI, MAKSIMAL 2200 BELGI TAVSIYASI):
+- Sarlavha: `🔥 <b>{tag}: <eng asosiy 1–2 mavzu></b>`
+- **4–5 ta eng sara yangilik**: har biri mos emoji bilan boşlansin va **1–2 qisqa gap** bilan aniq fakt asosida yozilsin (uzun şarh va takroriy gaplarsiz).
+- **1 ta qisqa amaliy kod bloki**: `<pre><code class="language-python">...</code></pre>` yoki `<pre><code class="language-bash">...</code></pre>` (5–8 qator).
+- **1 gaplik qisqa xulosa** + heshteglar + footer (jami hajm **1200–1800 belgi** atrofida bölsin, 2200 belgidan oşmasin!).
 - Kamida **5 ta mos stiker/emoji** (🔥, 🧠, 🤖, 📚, 🔌, ⚡️, 🔓, 🛠, 💻, 📌).
 - Oxiri AYNAN şunday tugasin:
 
@@ -207,8 +209,9 @@ def build_weekly_digest_prompt(
 
     user_prompt = (
         f"<weekly_sources>\n{sanitized_news}\n</weekly_sources>\n\n"
-        f"Yuqoridagi real manbalar asosida `{tag}` postini ixçam (<= 3800 belgi), "
-        f"7 ruknli, amaliy kod blokli va Yangi özbek lotin alifbosida tayyorlab ber."
+        f"Yuqoridagi real manbalardan FAQAT eng muhim 4–5 ta sara yangilikni tanlab, "
+        f"`{tag}` postini ixçam (**1200–1800 belgi**, <= 2200 tavsiya), har bir yangilikni 1–2 qisqa gapda, "
+        f"5–8 qatorli kod bloki va Yangi özbek lotin alifbosida tayyorlab ber."
     )
     return system_prompt, user_prompt
 

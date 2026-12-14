@@ -25,6 +25,7 @@ from aiogram.types import (
 
 from assistant.db import ContentQueueDB
 from assistant.html_formatter import (
+    DIGEST_RECOMMENDED_MAX_CHARS,
     TELEGRAM_MESSAGE_LIMIT,
     validate_and_format_html,
     validate_special_post_html,
@@ -1125,7 +1126,7 @@ def build_router(
     @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("digest_preview"))
     async def cmd_digest_preview(message: Message, bot: Any) -> None:
         wait_msg = await message.answer(
-            "⏳ <i>7 yönaliş (14 manba) böyiça Haftalik AI Dayjest tayyorlanmoqda...</i>",
+            "⏳ <i>14 ta manbadan eng sara 4–5 yangilik saralanmoqda...</i>",
             parse_mode="HTML",
         )
         sched = _active_scheduler(bot)
@@ -1135,7 +1136,7 @@ def build_router(
                 f"📰 <b>AI Dayjest #{digest_num:02d} Preview</b> (kanalga yuborilmadi)\n"
                 f"📡 <b>Faol manbalar:</b> <code>{report.ok_sources}/{report.total_sources}</code> | "
                 f"<b>Yozuvlar:</b> <code>{report.total_items}</code> | "
-                f"<b>Hajm:</b> <code>{len(html_out)}/{TELEGRAM_MESSAGE_LIMIT}</code> | "
+                f"<b>Hajm:</b> <code>{len(html_out)}/{DIGEST_RECOMMENDED_MAX_CHARS}</code> (limit {TELEGRAM_MESSAGE_LIMIT}) | "
                 f"<b>Manba:</b> <code>{source_mode}</code>"
             )
             try:

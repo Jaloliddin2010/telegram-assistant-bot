@@ -21,6 +21,7 @@ import aiohttp
 
 from assistant.html_formatter import (
     DIGEST_HASHTAGS,
+    DIGEST_RECOMMENDED_MAX_CHARS,
     SPECIAL_FOOTER_HTML,
     TELEGRAM_MESSAGE_LIMIT,
     enforce_telegram_length_limit,
@@ -84,32 +85,34 @@ class WeeklyDigestReport:
     def total_items(self) -> int:
         return sum(len(cat.items) for cat in self.categories)
 
-    def to_prompt_context(self, max_items_per_category: int = 4) -> str:
-        """Build a concise ground-truth context block for Gemini so it never invents news."""
+    def to_prompt_context(self, max_items_per_category: int = 3, max_total_candidates: int = 14) -> str:
+        """Build a lean ground-truth candidate list from 14 sources so Gemini picks only the top 4-5 highlights."""
+        ranked = select_top_news_items(self, limit=max_total_candidates)
         lines = [
-            f"Yig'ilgan sana: {self.fetched_at.strftime('%Y-%m-%d %H:%M')} (+05)",
-            f"Oraliq: oxirgi {self.days} kun",
-            f"Ulangan manbalar: {self.ok_sources}/{self.total_sources} | Jami yozuv: {self.total_items}",
+            f"Yiğilgan sana: {self.fetched_at.strftime('%Y-%m-%d %H:%M')} (+05)",
+            f"Oraliq: oxirgi {self.days} kun | Faol manbalar: {self.ok_sources}/{self.total_sources} | Jami topilgan: {self.total_items}",
+            "Körsatma: quyidagi nomzodlardan FAQAT eng muhim 4–5 ta sara yangilikni tanla; qolganlarini taşlab ket.",
             "",
         ]
-        for cat_res in self.categories:
-            lines.append(f"## {cat_res.category.emoji} {cat_res.category.title}")
-            if not cat_res.items:
-                lines.append(
-                    "- Manbadan oxirgi 7 kunda tasdiqlangan yangi yozuv olinmadi "
-                    f"(faol manbalar: {cat_res.sources_ok}/{cat_res.sources_checked}). "
-                    "Yangi xabar öylab topma!"
-                )
-            else:
-                for item in cat_res.items[:max_items_per_category]:
-                    date_str = item.published_at.strftime("%Y-%m-%d") if item.published_at else (
-                        "snapshot" if item.is_snapshot else "sanasi körsatilmagan"
-                    )
-                    summary_part = f" — {item.summary}" if item.summary else ""
-                    lines.append(
-                        f"- [{item.source_name} | {date_str}] {item.title}{summary_part} ({item.url})"
-                    )
-            lines.append("")
+        if not ranked:
+            lines.append("Oxirgi 7 kunda manbalardan tasdiqlangan yangi yozuv olinmadi. Yangi xabar öylab topma!")
+            return "\n".join(lines).strip()
+
+        cat_titles = {c.category.key: f"{c.category.emoji} {c.category.title}" for c in self.categories}
+        per_cat_count: Dict[str, int] = {}
+        for item in ranked:
+            cnt = per_cat_count.get(item.category, 0)
+            if cnt >= max_items_per_category:
+                continue
+            per_cat_count[item.category] = cnt + 1
+            date_str = item.published_at.strftime("%Y-%m-%d") if item.published_at else (
+                "snapshot" if item.is_snapshot else "yangi"
+            )
+            summary_part = f" — {item.summary}" if item.summary else ""
+            cat_label = cat_titles.get(item.category, item.category)
+            lines.append(
+                f"- [{cat_label} | {item.source_name} | {date_str}] {item.title}{summary_part} ({item.url})"
+            )
         return "\n".join(lines).strip()
 
 
@@ -613,14 +616,60 @@ async def fetch_weekly_ai_news(
     )
 
 
+def select_top_news_items(
+    report: WeeklyDigestReport,
+    *,
+    limit: int = 5,
+) -> List[NewsItem]:
+    """Select the top `limit` most valuable, diverse, deduplicated items across all 14 sources."""
+    all_items: List[NewsItem] = [item for cat in report.categories for item in cat.items]
+    if not all_items or limit <= 0:
+        return []
+
+    def _sort_key(item: NewsItem) -> Tuple[int, int, int, float]:
+        is_dated = 1 if (not item.is_snapshot and item.published_at is not None) else 0
+        has_summary = 1 if item.summary.strip() else 0
+        not_snapshot = 1 if not item.is_snapshot else 0
+        ts = item.published_at.timestamp() if item.published_at is not None else 0.0
+        return (is_dated, not_snapshot, has_summary, ts)
+
+    ranked = sorted(all_items, key=_sort_key, reverse=True)
+    selected: List[NewsItem] = []
+    used_keys: set[str] = set()
+    used_categories: set[str] = set()
+
+    # Pass 1: maximize category diversity (1 strongest item per category first)
+    for item in ranked:
+        dedup_key = (item.url or item.title).strip().lower()
+        if dedup_key in used_keys or item.category in used_categories:
+            continue
+        selected.append(item)
+        used_keys.add(dedup_key)
+        used_categories.add(item.category)
+        if len(selected) >= limit:
+            return selected
+
+    # Pass 2: fill remaining slots with next highest-ranked unique items
+    for item in ranked:
+        dedup_key = (item.url or item.title).strip().lower()
+        if dedup_key in used_keys:
+            continue
+        selected.append(item)
+        used_keys.add(dedup_key)
+        if len(selected) >= limit:
+            break
+
+    return selected
+
+
 def _short_safe_code_snippet(digest_number: int) -> str:
-    """Return a concise, runnable Python snippet relevant to AI Engineering digest monitoring."""
+    """Return a concise 6-line runnable Python snippet relevant to digest freshness filtering."""
     return format_code_block(
         "from datetime import datetime, timedelta, timezone\n\n"
-        "def is_recent(pub_iso: str, days: int = 7) -> bool:\n"
-        "    dt = datetime.fromisoformat(pub_iso.replace('Z', '+00:00'))\n"
+        "def is_recent(iso_ts: str, days: int = 7) -> bool:\n"
+        "    dt = datetime.fromisoformat(iso_ts.replace('Z', '+00:00'))\n"
         "    return dt >= datetime.now(timezone.utc) - timedelta(days=days)\n\n"
-        f"print('digest=#{digest_number:02d}', is_recent('2099-01-01T00:00:00Z'))",
+        f"print('AI Dayjest #{digest_number:02d}', is_recent('2099-01-01T00:00:00Z'))",
         language="python",
     )
 
@@ -629,61 +678,78 @@ def build_digest_fallback_html(
     digest_number: int,
     report: WeeklyDigestReport,
     *,
-    max_chars: int = TELEGRAM_MESSAGE_LIMIT,
+    max_chars: int = DIGEST_RECOMMENDED_MAX_CHARS,
+    max_items: int = 5,
 ) -> str:
-    """Build a strictly grounded, New Uzbek Latin HTML digest without fabricating any news."""
-    active_labels = [
-        res.category.key.upper()
-        for res in report.categories
-        if res.items
-    ][:3]
-    headline_suffix = " • ".join(active_labels) if active_labels else "Manbalar holati va tahlil"
+    """Build a concise (target 1200-1800 chars, top 4-5 items), grounded New Uzbek Latin HTML digest."""
+    top_items = select_top_news_items(report, limit=max_items)
+    cat_emoji = {cat.key: cat.emoji for cat in DIGEST_CATEGORIES}
+    cat_short = {
+        "models": "LLM modellar",
+        "agents": "AI Agentlar",
+        "rag": "RAG",
+        "mcp_tools": "MCP va Tool Calling",
+        "inference": "Inference va Latency",
+        "open_weight": "Open-Weight",
+        "dev_tools": "AI Dev Tools",
+    }
+
+    seen_labels: List[str] = []
+    for item in top_items:
+        lbl = cat_short.get(item.category, item.category)
+        if lbl not in seen_labels:
+            seen_labels.append(lbl)
+        if len(seen_labels) >= 2:
+            break
+    headline_suffix = " va ".join(seen_labels) if seen_labels else "Haftalik manbalar holati"
     title = to_new_uzbek_alphabet(f"AI Dayjest #{digest_number:02d}: {headline_suffix}")
 
     lines: List[str] = [
         f"🔥 <b>{html.escape(title)}</b>",
         "",
-        f"📊 <i>Oxirgi {report.days} kun • Faol manbalar: {report.ok_sources}/{report.total_sources} • Jami yozuv: {report.total_items}</i>",
-        "",
     ]
 
-    for res in report.categories:
-        cat_heading = to_new_uzbek_alphabet(res.category.title)
-        # Keep English section parenthetical clean inside <code> if needed so alphabet check stays accurate
-        if "(" in cat_heading and cat_heading.endswith(")"):
-            uz_part, en_part = cat_heading.split("(", 1)
-            en_clean = html.escape(en_part[:-1].strip())
-            heading_html = f"{res.category.emoji} <b>{html.escape(uz_part.strip())}</b> (<code>{en_clean}</code>)"
-        else:
-            heading_html = f"{res.category.emoji} <b>{html.escape(cat_heading)}</b>"
-
-        lines.append(heading_html)
-        if not res.items:
-            lines.append("— Oxirgi 7 kunda uşbu manbalardan yangi tasdiqlangan yozuv olinmadi.")
-        else:
-            for item in res.items[:2]:
-                safe_src = html.escape(item.source_name)
-                safe_title = html.escape(item.title[:110])
-                safe_url = html.escape(item.url, quote=True)
-                tag = "snapshot" if item.is_snapshot else (
-                    item.published_at.strftime("%Y-%m-%d") if item.published_at else "yangi"
+    if not top_items:
+        lines.append(
+            f"📡 14 ta manbadan oxirgi {report.days} kunda tasdiqlangan yangi yozuv olinmadi "
+            f"(faol: {report.ok_sources}/{report.total_sources})."
+        )
+        lines.append("— Uydirma xabar qöşilmadi; keyingi tekşiruvda faqat real yangiliklar tanlanadi.")
+    else:
+        for item in top_items:
+            em = cat_emoji.get(item.category, "📌")
+            safe_title = html.escape(item.title[:95])
+            safe_src = html.escape(item.source_name)
+            safe_url = html.escape(item.url, quote=True)
+            tag = "snapshot" if item.is_snapshot else (
+                item.published_at.strftime("%Y-%m-%d") if item.published_at else "yangi"
+            )
+            short_sum = _strip_html(item.summary, max_len=110) if item.summary else ""
+            if short_sum:
+                lines.append(
+                    f'{em} <code>{safe_title}</code> — <code>{html.escape(short_sum)}</code> '
+                    f'({tag} · <a href="{safe_url}">{safe_src}</a>)'
                 )
-                lines.append(f'— <code>{safe_title}</code> ({tag} · <a href="{safe_url}">{safe_src}</a>)')
-        lines.append("")
+            else:
+                lines.append(f'{em} <code>{safe_title}</code> ({tag} · <a href="{safe_url}">{safe_src}</a>)')
 
-    lines.append("💻 <b>Amaliy tekşiruv kodi (7 kunlik filtr):</b>")
-    lines.append(_short_safe_code_snippet(digest_number))
-    lines.append("")
-    lines.append("📌 Eslatma: faqat real olingan manba yozuvlari kiritildi. Qaysi ruknni çuqurroq körsatamiz? 👇")
-    lines.append("")
-    lines.append(DIGEST_HASHTAGS)
-    lines.append("")
-    lines.append(SPECIAL_FOOTER_HTML)
+    lines.extend([
+        "",
+        "💻 <b>Qisqa amaliy kod (7 kunlik filtr):</b>",
+        _short_safe_code_snippet(digest_number),
+        "",
+        "📌 Xulosa: 14 ta manbadan faqat eng muhim faktlar saralandi — qaysi biri böyiça alohida kod posti kerak? 👇",
+        "",
+        DIGEST_HASHTAGS,
+        "",
+        SPECIAL_FOOTER_HTML,
+    ])
 
     raw_html = "\n".join(lines)
     _, validated, _ = validate_weekly_digest_html(
         raw_html,
         digest_number=digest_number,
-        max_chars=max_chars,
+        max_chars=TELEGRAM_MESSAGE_LIMIT,
+        recommended_max_chars=max_chars,
     )
-    return enforce_telegram_length_limit(validated, max_chars=max_chars)
+    return enforce_telegram_length_limit(validated, max_chars=min(max_chars, TELEGRAM_MESSAGE_LIMIT))

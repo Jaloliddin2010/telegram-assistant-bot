@@ -289,7 +289,7 @@ class Assistant:
         digest_number: int,
         news_context: str,
     ) -> str:
-        """Generate a 7-category Weekly AI Engineering Digest grounded strictly in fetched sources."""
+        """Generate a concise Weekly AI Engineering Digest (top 4-5 highlights, 1200-1800 chars) grounded in fetched sources."""
         profile = read_profile(self.settings.profile_path)
         rules = self.read_channel_rules()
         sys_p, usr_p = build_weekly_digest_prompt(

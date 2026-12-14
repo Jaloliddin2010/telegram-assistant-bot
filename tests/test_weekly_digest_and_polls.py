@@ -19,6 +19,7 @@ from assistant.db import ContentQueueDB
 from assistant.handlers import build_router
 from assistant.html_formatter import (
     DIGEST_HASHTAGS,
+    DIGEST_RECOMMENDED_MAX_CHARS,
     SPECIAL_FOOTER_HTML,
     TELEGRAM_MESSAGE_LIMIT,
     check_new_uzbek_alphabet_issues,
@@ -29,8 +30,12 @@ from assistant.html_formatter import (
 from assistant.news_fetcher import (
     DIGEST_CATEGORIES,
     NEWS_SOURCES,
+    CategoryFetchResult,
+    NewsItem,
+    WeeklyDigestReport,
     build_digest_fallback_html,
     fetch_weekly_ai_news,
+    select_top_news_items,
 )
 from assistant.polls import (
     POLL_EXPLANATION_LIMIT,
@@ -213,11 +218,13 @@ async def test_news_fetcher_filters_recent_and_handles_failures_gracefully():
     assert len(rag_cat.errors) == 2
 
     ctx = report.to_prompt_context()
-    assert "öylab topma" in ctx.lower()
+    assert "4–5 ta sara yangilik" in ctx.lower()
+    assert "5/14" in ctx
 
     fallback_html = build_digest_fallback_html(1, report)
     ok, validated, issues = validate_weekly_digest_html(fallback_html, digest_number=1)
     assert ok is True, f"Fallback validation failed: {issues}"
+    assert len(validated) <= DIGEST_RECOMMENDED_MAX_CHARS
     assert len(validated) <= TELEGRAM_MESSAGE_LIMIT
     assert "AI Dayjest #01" in validated
     assert '<pre><code class="language-python">' in validated
@@ -239,11 +246,85 @@ async def test_news_fetcher_all_offline_builds_honest_digest():
     ok, validated, issues = validate_weekly_digest_html(html_out, digest_number=3)
     assert ok is True, issues
     assert "AI Dayjest #03" in validated
-    assert "tasdiqlangan yozuv olinmadi" in validated
+    assert "tasdiqlangan yangi yozuv olinmadi" in validated
+    assert len(validated) <= DIGEST_RECOMMENDED_MAX_CHARS
     assert len(validated) <= TELEGRAM_MESSAGE_LIMIT
 
 
-def test_digest_4096_limit_and_prompt_rules():
+def test_digest_selects_top_five_diverse_items_and_enforces_concise_budget():
+    now_utc = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+    categories_data = []
+    for c_idx, cat in enumerate(DIGEST_CATEGORIES):
+        items = [
+            NewsItem(
+                category=cat.key,
+                source_name=f"Source {cat.key}",
+                title=f"Item {cat.key} #{j}",
+                url=f"https://example.com/{cat.key}/{j}",
+                summary=f"Short technical fact {j} for {cat.key}.",
+                published_at=now_utc - timedelta(days=j, hours=c_idx),
+                is_snapshot=(j == 3),
+            )
+            for j in range(1, 4)
+        ]
+        categories_data.append(CategoryFetchResult(category=cat, items=items, sources_checked=2, sources_ok=2))
+
+    big_report = WeeklyDigestReport(
+        fetched_at=now_utc,
+        days=7,
+        categories=categories_data,
+        total_sources=14,
+        ok_sources=14,
+    )
+    assert big_report.total_items == 21
+
+    top5 = select_top_news_items(big_report, limit=5)
+    assert len(top5) == 5
+    # All 5 should come from 5 distinct categories, preferring newest dated items
+    assert len({item.category for item in top5}) == 5
+    assert all(not item.is_snapshot for item in top5)
+
+    prompt_ctx = big_report.to_prompt_context()
+    assert "4–5 ta sara yangilik" in prompt_ctx
+
+    compact_html = build_digest_fallback_html(1, big_report)
+    ok, validated, issues = validate_weekly_digest_html(compact_html, digest_number=1)
+    assert ok is True, f"Compact fallback failed validation: {issues}"
+    assert len(validated) <= DIGEST_RECOMMENDED_MAX_CHARS
+    assert len(validated) <= TELEGRAM_MESSAGE_LIMIT
+    assert "AI Dayjest #01" in validated
+    assert '<pre><code class="language-python">' in validated
+    assert count_emojis(validated) >= 5
+    assert check_new_uzbek_alphabet_issues(validated) == []
+    # Only top 5 items included, not all 21
+    shown_markers = sum(1 for cat in DIGEST_CATEGORIES for j in range(1, 4) if f"Item {cat.key} #{j}" in validated)
+    assert 4 <= shown_markers <= 5
+
+
+def test_digest_4096_limit_and_2200_recommended_cap_and_prompt_rules():
+    # 1. Verbose draft between 2200 and 4096 chars is rejected by recommended cap
+    verbose_bullets = "\n".join(
+        f"— ⚙️ {i}-band: real manba asosida uzunroq texnik tahlil va qöşimça şarh {i}."
+        for i in range(1, 35)
+    )
+    verbose_post = (
+        "🔥 <b>AI Dayjest #01: Uzun sinov</b>\n\n"
+        f"{verbose_bullets}\n\n"
+        "💻 <b>Kod misoli:</b>\n"
+        '<pre><code class="language-python">def check_limit(text: str) -> bool:\n'
+        "    limit = 2200\n"
+        "    return len(text) <= limit\n"
+        'print(check_limit("ok"))</code></pre>\n\n'
+        "📌 Xulosa: qisqa bölsin! 👇\n\n"
+        f"{DIGEST_HASHTAGS}\n\n"
+        f"{SPECIAL_FOOTER_HTML}"
+    )
+    assert DIGEST_RECOMMENDED_MAX_CHARS < len(verbose_post) < TELEGRAM_MESSAGE_LIMIT
+    ok_verbose, _, iss_verbose = validate_weekly_digest_html(verbose_post, digest_number=1)
+    assert ok_verbose is False
+    assert any(str(DIGEST_RECOMMENDED_MAX_CHARS) in i for i in iss_verbose)
+
+    # 2. Oversized >4096 draft still compacts cleanly to <= 4096 hard Telegram limit
     huge_bullets = "\n".join(
         f"— ⚙️ {i}-band: real manba asosida texnik xulosa va muhandislik tavsiyasi, "
         f"qisqa va aniq natija bilan tahlil qilingan qism {i} hamda qöşimça izohlar."
@@ -269,13 +350,20 @@ def test_digest_4096_limit_and_prompt_rules():
     assert "#ai_digest" in compacted
     assert "@ltzz_999" in compacted
 
-    ok, validated, issues = validate_weekly_digest_html(oversized, digest_number=1)
-    assert ok is True, issues
-    assert len(validated) <= TELEGRAM_MESSAGE_LIMIT
+    ok_hard, validated_hard, issues_hard = validate_weekly_digest_html(
+        oversized,
+        digest_number=1,
+        max_chars=TELEGRAM_MESSAGE_LIMIT,
+        recommended_max_chars=TELEGRAM_MESSAGE_LIMIT,
+    )
+    assert ok_hard is True, issues_hard
+    assert len(validated_hard) <= TELEGRAM_MESSAGE_LIMIT
 
     sys_p, usr_p = build_weekly_digest_prompt("Profil", 2, "Manba konteksti")
     assert "AI Dayjest #02" in sys_p
-    assert "4096" in sys_p
+    assert "4–5 ta sara yangilik" in sys_p
+    assert "1200–1800" in sys_p
+    assert "2200" in sys_p
     assert "Ö ö" in sys_p
     assert "Manba konteksti" in usr_p
 

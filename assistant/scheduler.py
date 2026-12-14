@@ -23,6 +23,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from assistant.db import ContentQueueDB
 from assistant.html_formatter import (
+    DIGEST_RECOMMENDED_MAX_CHARS,
     TELEGRAM_MESSAGE_LIMIT,
     enforce_telegram_length_limit,
     to_new_uzbek_alphabet,
@@ -496,7 +497,7 @@ class DailyChannelScheduler:
         use_ai: bool = True,
         report: Optional[WeeklyDigestReport] = None,
     ) -> Tuple[int, str, str, str, WeeklyDigestReport]:
-        """Fetch 7-category AI news and build a validated <=4096-char weekly digest."""
+        """Fetch 14 AI Engineering sources and build a concise (top 4-5 items, <=2200 rec / <=4096 limit) digest."""
         digest_number = self.db.get_next_digest_number()
         active_report = report if report is not None else await self.news_fetcher()
         news_context = active_report.to_prompt_context()
@@ -513,6 +514,7 @@ class DailyChannelScheduler:
                         raw_ai,
                         digest_number=digest_number,
                         max_chars=TELEGRAM_MESSAGE_LIMIT,
+                        recommended_max_chars=DIGEST_RECOMMENDED_MAX_CHARS,
                     )
                     if is_valid:
                         return (
@@ -531,7 +533,7 @@ class DailyChannelScheduler:
         fallback_html = build_digest_fallback_html(
             digest_number,
             active_report,
-            max_chars=TELEGRAM_MESSAGE_LIMIT,
+            max_chars=DIGEST_RECOMMENDED_MAX_CHARS,
         )
         fallback_html = enforce_telegram_length_limit(fallback_html, max_chars=TELEGRAM_MESSAGE_LIMIT)
         return (
