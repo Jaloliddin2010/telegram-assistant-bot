@@ -79,7 +79,7 @@ def build_unified_channel_post_prompt(
     topic: str,
     *,
     now: str = "",
-    post_type: str = "code",
+    post_type: str = "auto",
     target_date: str = "",
     category: str = "",
     channel_rules: str = "",
@@ -98,7 +98,7 @@ def build_unified_channel_post_prompt(
 2. YAGONA 4 QISMLI TUZILMA VA USLUB (20:00 VA 23:00 UÇUN BIR XIL):
 1) <b>Qisqa va aniq sarlavha</b> — albatta `⚡️` stikeri bilan boşlansin (masalan: `⚡️ <b>Sarlavha</b>`).
 2) <b>Asosiy fikr / texnik tahlil</b> — amaliy faktlar va `—` punktlar bilan aniq, qisqa tuşuntiriş.
-3) <b>Amaliy kod bloki + qisqa izoh</b> — har bir postda mavzuga mos qisqa, tuşunarli va haqiqatan işlaydigan kod parçasini (Python yoki Bash, 6–18 qator) `<pre><code class="language-python">...</code></pre>` yoki `<pre><code class="language-bash">...</code></pre>` teglari içida ber va koddan keyin 1–2 jumla amaliy tuşuntiriş yoz.
+3) <b>Amaliy kod bloki (ixtiyoriy)</b> — kod bloki majburiy emas! Faqat mavzu amaliy kod, API, konfiguratsiya yoki xato yeçimini tuşuntirişni talab qilganda qisqa, tuşunarli va haqiqatan işlaydigan kod parçasini (Python yoki Bash, 6–18 qator) `<pre><code class="language-python">...</code></pre>` yoki `<pre><code class="language-bash">...</code></pre>` teglari içida ber va koddan keyin 1–2 jumla amaliy tuşuntiriş yoz. Yangilik, tahlil, trend yoki nazariy postlarga sunʼiy kod qöşma.
 4) <b>Yakuniy xulosa / savol + heşteglar + footer</b> — har bir postda kamida **5 ta mos stiker/emoji** (masalan: ⚡️, 🧠, 💻, ⚙️, 📌, 🚀, ✅, 👇) bölsin va oxiri AYNAN şunday tugasin:
 
 #ai_engineering #python #build_in_public
@@ -121,11 +121,19 @@ def build_unified_channel_post_prompt(
     meta_parts.append(f"Post turi: {post_type}")
     meta_str = "\n".join(meta_parts)
 
+    code_note = (
+        "\nBu maxsus kodli post (post_type=code): mavzuga mos amaliy Python yoki Bash kod bloki bilan yoz."
+        if post_type == "code"
+        else ""
+    )
+
     user_prompt = (
         f"{meta_str}\n"
-        f"Mavzu: {topic}\n\n"
+        f"Mavzu: {topic}{code_note}\n\n"
         f"Uşbu mavzuda @Jumanazarov_Coder kanali uçun yuqoridagi yagona brend uslubida "
-        f"(kamida 5 ta emoji, amaliy kod bloki va faqat Ö ö / Ğ ğ / Ş ş / Ç ç / ʼ alifbosida) "
+        f"(kamida 5 ta emoji va faqat Ö ö / Ğ ğ / Ş ş / Ç ç / ʼ alifbosida; "
+        f"kod bloki faqat mavzu amaliy kod, API, konfiguratsiya yoki xato yeçimini talab qilganda qöşilsin, "
+        f"yangilik, tahlil, trend yoki nazariy postlarga sunʼiy kod qöşma) "
         f"tayyor Telegram HTML postini yozib ber."
     )
     return system_prompt, user_prompt
@@ -143,7 +151,7 @@ def build_channel_post_prompt(
         profile,
         topic,
         now=now,
-        post_type="code",
+        post_type="auto",
         category=category,
         channel_rules=channel_rules,
     )

@@ -151,7 +151,7 @@ class DailyChannelScheduler:
         *,
         topic: str,
         fallback_raw: str,
-        post_type: str = "code",
+        post_type: str = "auto",
         target_date: str = "",
         category: str = "",
         use_ai: bool = True,
@@ -179,7 +179,7 @@ class DailyChannelScheduler:
                     is_valid, formatted_ai, issues = validate_unified_brand_post(
                         raw_ai,
                         post_type=post_type,
-                        require_code_block=True,
+                        require_code_block=(post_type == "code"),
                         min_emojis=5,
                     )
                     if is_valid:
@@ -201,7 +201,7 @@ class DailyChannelScheduler:
         _, fallback_html, _ = validate_unified_brand_post(
             fallback_raw,
             post_type=post_type,
-            require_code_block=True,
+            require_code_block=(post_type == "code"),
             min_emojis=5,
         )
         return fallback_html, "fallback"
@@ -227,8 +227,8 @@ class DailyChannelScheduler:
         if dry_run:
             is_valid, final_html, issues = validate_unified_brand_post(
                 raw_content,
-                post_type="code",
-                require_code_block=True,
+                post_type="auto",
+                require_code_block=False,
                 min_emojis=5,
             )
             if not is_valid:
@@ -252,7 +252,7 @@ class DailyChannelScheduler:
         final_html, source = await self._generate_unified_post(
             topic=topic,
             fallback_raw=raw_content,
-            post_type="code",
+            post_type="auto",
             category=category,
             use_ai=use_ai,
         )
@@ -348,14 +348,14 @@ class DailyChannelScheduler:
         is_valid, final_html, _ = validate_unified_brand_post(
             candidate_html,
             post_type=send_claimed["post_type"],
-            require_code_block=True,
+            require_code_block=(send_claimed["post_type"] == "code"),
             min_emojis=5,
         )
         if not is_valid:
             _, final_html, _ = validate_unified_brand_post(
                 send_claimed["fallback_html"],
                 post_type=send_claimed["post_type"],
-                require_code_block=True,
+                require_code_block=(send_claimed["post_type"] == "code"),
                 min_emojis=5,
             )
 
@@ -445,7 +445,7 @@ class DailyChannelScheduler:
             is_valid, final_html, issues = validate_unified_brand_post(
                 candidate,
                 post_type=post["post_type"],
-                require_code_block=True,
+                require_code_block=(post["post_type"] == "code"),
                 min_emojis=5,
             )
             msg = (

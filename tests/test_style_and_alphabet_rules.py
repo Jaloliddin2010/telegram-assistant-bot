@@ -184,3 +184,70 @@ async def test_mandatory_post_processing_on_all_gemini_outputs_and_preview_post(
     # Russian DM reply must NOT be transliterated to Latin, Uzbek Cyrillic IS converted
     assert enforce_new_uzbek_post_processing(russian_reply) == russian_reply
     assert enforce_new_uzbek_post_processing("Ўзбекча яхши жавоб") == "Özbekça yaxşi javob"
+
+
+@pytest.mark.asyncio
+async def test_channel_post_code_block_is_optional_for_analysis_and_auto_scheduler(tmp_path: Path):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from assistant.db import ContentQueueDB
+    from assistant.scheduler import DailyChannelScheduler
+
+    chan_sys, chan_usr = build_channel_post_prompt(
+        "Profil",
+        "AI trendlar tahlili",
+        "2026-12-18 20:00:00",
+    )
+    assert "kod bloki majburiy emas" in chan_sys.lower()
+    assert "yangilik, tahlil, trend yoki nazariy" in chan_sys.lower()
+    assert "sunʼiy kod qöşma" in chan_sys.lower()
+    assert "Post turi: auto" in chan_usr
+    assert "sunʼiy kod qöşma" in chan_usr
+    assert "kod bloki bilan yoz" not in chan_usr.lower()
+
+    article_sys, article_usr = build_special_channel_post_prompt(
+        "Profil",
+        "Context Engineering vs Prompt Engineering",
+        "article",
+        "2026-12-12",
+    )
+    assert "kod bloki majburiy emas" in article_sys.lower()
+    assert "Post turi: article" in article_usr
+    assert "post_type=code" not in article_usr
+
+    code_sys, code_usr = build_special_channel_post_prompt(
+        "Profil",
+        ".env dan kalit öqiş",
+        "code",
+        "2026-12-10",
+    )
+    assert "kod bloki majburiy emas" in code_sys.lower()
+    assert "post_type=code" in code_usr
+
+    # Scheduler 20:00 publish_next() must accept a valid analysis post WITHOUT code block (source='gemini')
+    db = ContentQueueDB(tmp_path / "optional_code.db")
+    bot = MagicMock()
+    sent_msg = MagicMock()
+    sent_msg.message_id = 42
+    bot.send_message = AsyncMock(return_value=sent_msg)
+
+    analysis_post = (
+        "⚡️ <b>AI bozorida agentlar yönaalişi</b>\n\n"
+        "🧠 Qisqa muhandislik tahlili:\n"
+        "— 📌 Biznes endi oddiy demo emas, barqaror natija talab qilyapti.\n"
+        "— ⚙️ Xarajat va keçikişni nazorat qiliş asosiy mezonga aylandi.\n\n"
+        "🚀 Sizningça, qaysi sohada avtomatlaştiriş eng tez samara beradi? 👇\n\n"
+        "#ai_engineering #python #build_in_public"
+    )
+    assistant = MagicMock()
+    assistant.channel_store.channel_id = "@Jumanazarov_Coder"
+    assistant.generate_channel_post = AsyncMock(return_value=analysis_post)
+
+    sched = DailyChannelScheduler(bot=bot, assistant=assistant, owner_id=123456, db=db)
+    ok, msg, data = await sched.publish_next(use_ai=True)
+    assert ok is True, msg
+    assert data is not None
+    assert data["source"] == "gemini"
+    sent_html = bot.send_message.call_args_list[0].kwargs["text"]
+    assert "<pre>" not in sent_html
+    assert check_new_uzbek_alphabet_issues(sent_html) == []

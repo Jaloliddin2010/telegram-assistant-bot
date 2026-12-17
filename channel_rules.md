@@ -17,7 +17,7 @@ Kanal uslubi, qatʼiy alifbo qoidalari, 20:00 va 23:00 avtomatik kontent oqimlar
 - **Tuzilma (4 qism):**
   1) `⚡️` bilan qisqa va aniq sarlavha
   2) Asosiy fikr / texnik tahlil (aniq faktlar va `—` punktlar)
-  3) Amaliy kod bloki (`<pre><code class="language-python">...</code></pre>` yoki `<pre><code class="language-bash">...</code></pre>`) va qisqa tuşuntiriş
+  3) Amaliy kod bloki (ixtiyoriy): faqat mavzu amaliy kod, API, konfiguratsiya yoki xato yeçimini tuşuntirişni talab qilganda `<pre><code class="language-python">...</code></pre>` yoki `<pre><code class="language-bash">...</code></pre>` va qisqa izoh yoziladi; yangilik, tahlil, trend yoki nazariy postlarga sunʼiy kod qöşilmaydi.
   4) Yakuniy xulosa / savol + `#ai_engineering #python #build_in_public` + footer:
 📩 Aloqa: @ltzz_999 | 💻 GitHub: <a href="https://github.com/jumanazarov-coder">github.com/jumanazarov-coder</a>
 - **Uslub va taqiqlar:** Ustuvorlik — Aniqlik, Tuşunarlilik, Konkretlik, Uslub. Har doim **"siz"** şaklida, qisqa va jonli gaplar bilan, kirişdagi böş gaplarsiz yoziladi. Balandparvoz sözlar (`inqilobiy`, `misli ko'rilmagan`, `salohiyatni ochadi`, `muhim qadam`, `chuqur sho'ng'ish`), reframe qoliplari (`"Bu X emas, bu Y"`, `"Nafaqat X, balki Y ham"`, `"Shuni ta'kidlash kerakki"`, `"Xulosa qilib aytganda"`), ortiqça metaforalar va sunʼiy röyxatbozlik işlatilmaydi.
