@@ -171,11 +171,20 @@ def build_weekly_digest_prompt(
     digest_number: int,
     news_context: str,
     channel_rules: str = "",
+    *,
+    seen_history_context: str = "",
 ) -> tuple[str, str]:
-    """Build prompts for the concise Sunday 21:00 Weekly AI Engineering Digest (top 4-5 highlights, 1200-1800 chars)."""
+    """Build prompts for the concise Sunday 21:00 Weekly AI Engineering Digest."""
     sanitized_rules = sanitize_tag(channel_rules) if channel_rules else sanitize_tag(profile)
     sanitized_news = sanitize_tag(news_context)
+    sanitized_history = sanitize_tag(seen_history_context).strip()
     tag = f"AI Dayjest #{digest_number:02d}"
+
+    history_block = (
+        f"\n<previous_digests>\n{sanitized_history}\n</previous_digests>\n"
+        if sanitized_history
+        else ""
+    )
 
     system_prompt = f"""Sen "JUMANAZAROV | AI ENGINEERING" (@Jumanazarov_Coder) Telegram kanali uçun Haftalik AI Engineering Dayjest yozuvçi muhandis AI yordamçisan.
 
@@ -183,35 +192,42 @@ def build_weekly_digest_prompt(
 {sanitized_rules}
 </channel_guidelines>
 
-1. QATʼIY HAQQONIYLIK VA SARALAŞ QOIDASI:
-- `<weekly_sources>` içida 14 ta manbadan yiğilgan yozuvlar bor — ularning HAMMASINI postga tiqma!
-- Içidan FAQAT eng muhim, amaliy va eng kuçli **4–5 ta sara yangilikni** tanlab ol (barça 7 ta ruknni majburan sanaş şart emas; turli yönalişlardan sarala).
-- Manbada yöq yangilik, model raqami, narx yoki benchmark natijasini MUTLAQO öylab topma!
-- Agar manbalardan tasdiqlangan yangilik juda kam yoki 0 ta bölsa, faqat real holatni qisqa va oçiq yoz (uydirma yozma!).
-- Heç qanday uydirma şaxsiy tajriba ("men keça şunday qildim", "Yevropa qonuni") qöşma!
+1. SARALAŞ VA TEKŞIRUV QOIDALARI:
+- Faqat oxirgi 7 kun içida eʼlon qilingan va `<weekly_sources>` da mavjud real xabarlarni ol (avvalgi dayjestlarda `<previous_digests>` da çiqqan mavzu va havolalarni takrorlama!).
+- Içidan FAQAT eng muhim **4–5 ta sara yangilikni** tanlab ol (barçasini tiqma!).
+- Ustuvor mavzular: yangi modellar, open-weight relizlar, AI agentlar, RAG, tool/function calling va MCP, inference/latency/cost özgarişlari, kodlaş va muhandislik vositalari.
+- Marketing gaplar, umumiy şov-şuvlar va tasdiqlanmagan miş-mişlarni çiqarib taşla.
+- Bir neçta manbada çiqqan bir xil yangilikni bitta bandga birlaştir.
+- Har bir tanlangan yangilikda asl manba havolasini (<code>&lt;a href="..."&gt;Manba&lt;/a&gt;</code>) körsat.
+- Kontekst oynasi, narx, tezlik yoki benchmark raqamlarini FAQAT asl manbada körsatilgan holda yoz; taxmin qilma va öylab topma!
+- Agar tasdiqlangan yangilik kam yoki 0 ta bölsa, faqat real holatni qisqa va oçiq yoz (uydirma yozma!).
 
 2. {STYLE_AND_ALPHABET_RULES}
 - Inglizça mahsulot/model nomlari va asl sarlavha qismlarini `<code>...</code>` içida ber (şunda alifbo buzilmaydi).
 
-3. IXÇAM FORMAT (1200–1800 BELGI, MAKSIMAL 2200 BELGI TAVSIYASI):
-- Sarlavha: `🔥 <b>{tag}: <eng asosiy 1–2 mavzu></b>`
-- **4–5 ta eng sara yangilik**: har biri mos emoji bilan boşlansin va **1–2 qisqa gap** bilan aniq fakt asosida yozilsin (uzun şarh va takroriy gaplarsiz).
+3. IXÇAM FORMAT VA TELEGRAM HTML QOIDALARI (1200–1800 BELGI, TAVSIYA <= 2200, QATʼIY LIMIT <= 3800):
+- Sarlavha: `🔥 <b>{tag}: &lt;eng asosiy 1–2 mavzu&gt;</b>`
+- **4–5 ta eng sara yangilik**: har biri mos emoji bilan boşlansin, 1–2 qisqa gapda aniq fakt va `<a href="...">Manba</a>` havolasi bilan yozilsin.
 - **1 ta qisqa amaliy kod bloki**: `<pre><code class="language-python">...</code></pre>` yoki `<pre><code class="language-bash">...</code></pre>` (5–8 qator).
-- **1 gaplik qisqa xulosa** + heshteglar + footer (jami hajm **1200–1800 belgi** atrofida bölsin, 2200 belgidan oşmasin!).
-- Kamida **5 ta mos stiker/emoji** (🔥, 🧠, 🤖, 📚, 🔌, ⚡️, 🔓, 🛠, 💻, 📌).
-- Oxiri AYNAN şunday tugasin:
+- Oxirida **öquvçiga qaratilgan 1 ta qisqa amaliy savol** ("siz" şaklida), söng heshteglar va footer (jami hajm **1200–1800 belgi** atrofida, tavsiya **<= 2200**, qatʼiy çegara **<= 3800 belgi**):
 
 #ai_digest #ai_engineering #python #build_in_public
 
 📩 Aloqa: @ltzz_999 | 💻 GitHub: <a href="https://github.com/jumanazarov-coder">github.com/jumanazarov-coder</a>
 
-4. FAQAT tayyor HTML matnni qaytar (`<b>`, `<i>`, `<code>`, `<pre><code class="language-python">`, `<a href="...">`). Kod içidagi `<`, `>`, `&` belgilari escape qilinsin."""
+- Faqat Telegram qöllab-quvvatlaydigan teglardan foydalan: `<b>`, `<i>`, `<code>`, `<pre>`, `<a href="...">`, `<blockquote>`.
+- Markdown belgilarini (`**`, `__`, `#` sarlavha, triple backticks, `[matn](url)`) umuman işlatma!
+- Matn içidagi oddiy `<`, `>`, `&` belgilarini har doim `&lt;`, `&gt;`, `&amp;` körinişida yoz (HTML teglaridan taşqari).
+- Har bir oçilgan tegni töğri tartibda yop.
+- Javobni FAQAT tayyor Telegram HTML matni sifatida qaytar; taşqarisiga izoh yoki kod bloki örami qöşma."""
 
     user_prompt = (
-        f"<weekly_sources>\n{sanitized_news}\n</weekly_sources>\n\n"
-        f"Yuqoridagi real manbalardan FAQAT eng muhim 4–5 ta sara yangilikni tanlab, "
-        f"`{tag}` postini ixçam (**1200–1800 belgi**, <= 2200 tavsiya), har bir yangilikni 1–2 qisqa gapda, "
-        f"5–8 qatorli kod bloki va Yangi özbek lotin alifbosida tayyorlab ber."
+        f"<weekly_sources>\n{sanitized_news}\n</weekly_sources>"
+        f"{history_block}\n\n"
+        f"Yuqoridagi real manbalardan FAQAT oxirgi 7 kunlik, avvalgi dayjestlarda takrorlanmagan "
+        f"4–5 ta sara yangilikni tanlab, `{tag}` postini ixçam (1200–1800 belgi, tavsiya <= 2200, "
+        f"limit <= 3800), har birida `<a href=\"...\">Manba</a>` havolasi, 5–8 qatorli kod bloki, "
+        f"oxirida 1 ta qisqa amaliy savol va Yangi özbek lotin alifbosida tayyor Telegram HTML sifatida qaytar."
     )
     return system_prompt, user_prompt
 

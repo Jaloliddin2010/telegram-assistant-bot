@@ -18,6 +18,7 @@ from assistant.config import Settings
 from assistant.db import ContentQueueDB
 from assistant.handlers import build_router
 from assistant.html_formatter import (
+    DIGEST_HARD_MAX_CHARS,
     DIGEST_HASHTAGS,
     DIGEST_RECOMMENDED_MAX_CHARS,
     SPECIAL_FOOTER_HTML,
@@ -135,9 +136,9 @@ def _make_sample_atom(now_utc: datetime) -> str:
     </feed>"""
 
 
-def test_seven_categories_and_fourteen_primary_sources():
+def test_seven_categories_and_verified_sources_including_six_required():
     assert len(DIGEST_CATEGORIES) == 7
-    assert len(NEWS_SOURCES) == 14
+    assert len(NEWS_SOURCES) == 18
 
     cat_keys = {c.key for c in DIGEST_CATEGORIES}
     assert cat_keys == {"models", "agents", "rag", "mcp_tools", "inference", "open_weight", "dev_tools"}
@@ -145,9 +146,10 @@ def test_seven_categories_and_fourteen_primary_sources():
     counts = {k: 0 for k in cat_keys}
     for src in NEWS_SOURCES:
         counts[src.category] += 1
-    assert all(cnt == 2 for cnt in counts.values()), counts
+    assert all(cnt >= 2 for cnt in counts.values()), counts
 
     names = " | ".join(s.name for s in NEWS_SOURCES)
+    urls = " | ".join(s.url for s in NEWS_SOURCES)
     for expected in (
         "Artificial Analysis Leaderboard",
         "LMSYS Chatbot Arena",
@@ -162,9 +164,23 @@ def test_seven_categories_and_fourteen_primary_sources():
         "Hugging Face Trending Models",
         "Ollama Library",
         "Cursor Changelog",
-        "Latent Space",
+        "Latent Space / AINews",
+        "Simon Willison's Weblog",
+        "Import AI — Jack Clark",
+        "TLDR AI (GitHub RSS)",
+        "GitHub Trending",
     ):
         assert expected in names
+
+    for expected_url in (
+        "https://www.latent.space/feed",
+        "https://simonwillison.net/atom/everything/",
+        "https://importai.substack.com/feed",
+        "feeds/tldr-ai.xml",
+        "https://huggingface.co/api/models",
+        "https://github.com/trending",
+    ):
+        assert expected_url in urls
 
 
 @pytest.mark.asyncio
@@ -203,7 +219,7 @@ async def test_news_fetcher_filters_recent_and_handles_failures_gracefully():
         return 503, "", "text/plain"
 
     report = await fetch_weekly_ai_news(days=7, url_fetcher=fake_fetcher, now_dt=now_utc)
-    assert report.total_sources == 14
+    assert report.total_sources == 18
     assert report.ok_sources == 5
     assert report.total_items == 5
 
@@ -219,7 +235,7 @@ async def test_news_fetcher_filters_recent_and_handles_failures_gracefully():
 
     ctx = report.to_prompt_context()
     assert "4–5 ta sara yangilik" in ctx.lower()
-    assert "5/14" in ctx
+    assert "5/18" in ctx
 
     fallback_html = build_digest_fallback_html(1, report)
     ok, validated, issues = validate_weekly_digest_html(fallback_html, digest_number=1)
@@ -359,13 +375,129 @@ def test_digest_4096_limit_and_2200_recommended_cap_and_prompt_rules():
     assert ok_hard is True, issues_hard
     assert len(validated_hard) <= TELEGRAM_MESSAGE_LIMIT
 
-    sys_p, usr_p = build_weekly_digest_prompt("Profil", 2, "Manba konteksti")
+    sys_p, usr_p = build_weekly_digest_prompt(
+        "Profil",
+        2,
+        "Manba konteksti",
+        seen_history_context="https://example.com/old-news",
+    )
     assert "AI Dayjest #02" in sys_p
     assert "4–5 ta sara yangilik" in sys_p
     assert "1200–1800" in sys_p
     assert "2200" in sys_p
+    assert "3800" in sys_p
     assert "Ö ö" in sys_p
     assert "Manba konteksti" in usr_p
+    assert "https://example.com/old-news" in usr_p
+    assert "Markdown" in sys_p
+    assert "amaliy savol" in sys_p
+
+
+def test_digest_dedup_merge_marketing_filter_and_markdown_rejection(tmp_path: Path):
+    now_utc = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    cat_models = DIGEST_CATEGORIES[0]
+    cat_agents = DIGEST_CATEGORIES[1]
+    cat_open = DIGEST_CATEGORIES[5]
+
+    items_models = [
+        NewsItem(
+            category="models",
+            source_name="Latent Space / AINews",
+            title="New Open Weight Reasoning Model Released",
+            url="https://example.com/reasoning-model?utm_source=rss",
+            summary="Open weights with benchmark results.",
+            published_at=now_utc - timedelta(days=1),
+        ),
+        NewsItem(
+            category="models",
+            source_name="Import AI — Jack Clark",
+            title="Sponsored Webinar: Register Now for AI Discount",
+            url="https://example.com/ad",
+            summary="Limited time offer.",
+            published_at=now_utc - timedelta(hours=4),
+        ),
+    ]
+    items_agents = [
+        NewsItem(
+            category="agents",
+            source_name="TLDR AI (GitHub RSS)",
+            title="New Open Weight Reasoning Model Released",
+            url="https://mirror.example.com/reasoning-model",
+            summary="Detailed technical summary covering inference latency and cost savings.",
+            published_at=now_utc - timedelta(days=1),
+        ),
+        NewsItem(
+            category="agents",
+            source_name="Simon Willison's Weblog",
+            title="Previously Published Tool Calling Guide",
+            url="https://simonwillison.net/already-sent",
+            summary="Already in digest #01.",
+            published_at=now_utc - timedelta(days=1),
+        ),
+    ]
+    report = WeeklyDigestReport(
+        fetched_at=now_utc,
+        days=7,
+        categories=[
+            CategoryFetchResult(category=cat_models, items=items_models, sources_checked=2, sources_ok=2),
+            CategoryFetchResult(category=cat_agents, items=items_agents, sources_checked=2, sources_ok=2),
+            CategoryFetchResult(category=cat_open, items=[], sources_checked=2, sources_ok=0),
+        ],
+        total_sources=18,
+        ok_sources=4,
+    )
+
+    db = ContentQueueDB(db_path=tmp_path / "dedup_digest.db")
+    db.record_weekly_digest(
+        digest_number=1,
+        title="🔥 AI Dayjest #01",
+        content_html='<b>AI Dayjest #01</b> <a href="https://simonwillison.net/already-sent">Manba</a>',
+        sources_ok=4,
+        sources_total=18,
+        status="published",
+    )
+    seen_urls, seen_topics = db.get_published_digest_history()
+    assert "https://simonwillison.net/already-sent" in seen_urls
+
+    selected = select_top_news_items(report, limit=5, seen_urls=seen_urls, seen_topics=seen_topics)
+    assert len(selected) == 1
+    assert selected[0].title == "New Open Weight Reasoning Model Released"
+    assert "TLDR AI (GitHub RSS)" in selected[0].also_sources
+    assert "inference latency" in selected[0].summary
+
+    # Record item explicitly and verify cross-week dedup catches it next time
+    db.record_weekly_digest_items(1, [{"url": selected[0].url, "title": selected[0].title}])
+    seen_urls2, seen_topics2 = db.get_published_digest_history()
+    assert select_top_news_items(report, limit=5, seen_urls=seen_urls2, seen_topics=seen_topics2) == []
+
+    # Reject stray markdown (__ and [matn](url)) and >3800 hard limit
+    bad_md = (
+        "🔥 <b>AI Dayjest #02: Sinov</b>\n\n"
+        "🧠 __qalin__ va [havola](https://example.com) bilan post.\n"
+        "⚡️ 🤖 📚 🔌\n\n"
+        '<pre><code class="language-python">a = 1\nb = 2\nprint(a + b)</code></pre>\n\n'
+        f"{DIGEST_HASHTAGS}\n\n{SPECIAL_FOOTER_HTML}"
+    )
+    ok_md, _, iss_md = validate_weekly_digest_html(bad_md, digest_number=2)
+    assert ok_md is False
+    assert any("__" in i for i in iss_md)
+
+    # GitHub Trending parser handles <article class="Box-row">
+    from assistant.news_fetcher import parse_source_response
+    gh_src = next(s for s in NEWS_SOURCES if s.key == "github_trending")
+    gh_html = (
+        '<article class="Box-row">'
+        '<h2><a href="/org/awesome-rag">org / awesome-rag</a></h2>'
+        '<p>Fast Python RAG toolkit with MCP support.</p>'
+        '<span itemprop="programmingLanguage">Python</span>'
+        '</article>'
+    )
+    gh_items = parse_source_response(gh_html, gh_src, now_utc - timedelta(days=7), content_type="text/html")
+    assert len(gh_items) == 1
+    assert gh_items[0].title == "org/awesome-rag"
+    assert gh_items[0].url == "https://github.com/org/awesome-rag"
+    assert "Python" in gh_items[0].summary
+    assert DIGEST_HARD_MAX_CHARS == 3800
 
 
 def test_all_curated_quizzes_and_polls_pass_validation_and_new_uzbek_alphabet():

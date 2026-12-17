@@ -30,6 +30,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from assistant.db import ContentQueueDB
 from assistant.html_formatter import (
+    DIGEST_HARD_MAX_CHARS,
     DIGEST_RECOMMENDED_MAX_CHARS,
     TELEGRAM_MESSAGE_LIMIT,
     enforce_telegram_length_limit,
@@ -41,6 +42,7 @@ from assistant.news_fetcher import (
     WeeklyDigestReport,
     build_digest_fallback_html,
     fetch_weekly_ai_news,
+    select_top_news_items,
 )
 from assistant.polls import (
     PollItem,
@@ -611,23 +613,36 @@ class DailyChannelScheduler:
         use_ai: bool = True,
         report: Optional[WeeklyDigestReport] = None,
     ) -> Tuple[int, str, str, str, WeeklyDigestReport]:
-        """Fetch 14 AI Engineering sources and build a concise (top 4-5 items, <=2200 rec / <=4096 limit) digest."""
+        """Fetch verified AI Engineering sources and build a concise, deduped <=3800-char digest."""
         digest_number = self.db.get_next_digest_number()
         active_report = report if report is not None else await self.news_fetcher()
-        news_context = active_report.to_prompt_context()
+        seen_urls, seen_topics = self.db.get_published_digest_history()
+        news_context = active_report.to_prompt_context(
+            seen_urls=seen_urls,
+            seen_topics=seen_topics,
+        )
+        history_lines = sorted(seen_topics)[:20] + sorted(seen_urls)[:20]
+        seen_history_context = "\n".join(history_lines)
 
         if use_ai and hasattr(self.assistant, "generate_weekly_digest"):
             try:
-                res = self.assistant.generate_weekly_digest(
-                    digest_number=digest_number,
-                    news_context=news_context,
-                )
+                fn = self.assistant.generate_weekly_digest
+                call_kwargs: Dict[str, Any] = {
+                    "digest_number": digest_number,
+                    "news_context": news_context,
+                }
+                sig_params = inspect.signature(fn).parameters
+                if "seen_history_context" in sig_params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                ):
+                    call_kwargs["seen_history_context"] = seen_history_context
+                res = fn(**call_kwargs)
                 raw_ai = await res if inspect.isawaitable(res) else res
                 if isinstance(raw_ai, str) and raw_ai.strip():
                     is_valid, formatted_ai, issues = validate_weekly_digest_html(
                         raw_ai,
                         digest_number=digest_number,
-                        max_chars=TELEGRAM_MESSAGE_LIMIT,
+                        max_chars=DIGEST_HARD_MAX_CHARS,
                         recommended_max_chars=DIGEST_RECOMMENDED_MAX_CHARS,
                     )
                     if is_valid:
@@ -648,8 +663,10 @@ class DailyChannelScheduler:
             digest_number,
             active_report,
             max_chars=DIGEST_RECOMMENDED_MAX_CHARS,
+            seen_urls=seen_urls,
+            seen_topics=seen_topics,
         )
-        fallback_html = enforce_telegram_length_limit(fallback_html, max_chars=TELEGRAM_MESSAGE_LIMIT)
+        fallback_html = enforce_telegram_length_limit(fallback_html, max_chars=DIGEST_HARD_MAX_CHARS)
         return (
             digest_number,
             self._extract_digest_title(fallback_html, digest_number),
@@ -703,6 +720,20 @@ class DailyChannelScheduler:
                 source_mode=source_mode,
                 status="published",
             )
+            seen_urls_before, seen_topics_before = self.db.get_published_digest_history()
+            hist_items: list[dict[str, str]] = []
+            for href in re.findall(r'href=["\'](https?://[^"\']+)["\']', final_html, re.IGNORECASE):
+                if "github.com/jumanazarov-coder" in href.lower():
+                    continue
+                hist_items.append({"url": href, "title": ""})
+            for chosen in select_top_news_items(
+                active_report,
+                limit=5,
+                seen_urls=seen_urls_before,
+                seen_topics=seen_topics_before,
+            ):
+                hist_items.append({"url": chosen.url, "title": chosen.title})
+            self.db.record_weekly_digest_items(digest_number, hist_items)
             payload["post_link"] = post_link
 
             link_line = (

@@ -300,6 +300,8 @@ class Assistant:
         self,
         digest_number: int,
         news_context: str,
+        *,
+        seen_history_context: str = "",
     ) -> str:
         """Generate a concise Weekly AI Engineering Digest (top 4-5 highlights, 1200-1800 chars) grounded in fetched sources."""
         profile = read_profile(self.settings.profile_path)
@@ -309,6 +311,7 @@ class Assistant:
             digest_number,
             news_context,
             channel_rules=rules,
+            seen_history_context=seen_history_context,
         )
         raw = await self.generator.generate(sys_p, usr_p)
         return to_new_uzbek_alphabet(raw)

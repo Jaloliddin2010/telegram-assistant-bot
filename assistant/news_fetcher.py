@@ -20,6 +20,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 import aiohttp
 
 from assistant.html_formatter import (
+    DIGEST_HARD_MAX_CHARS,
     DIGEST_HASHTAGS,
     DIGEST_RECOMMENDED_MAX_CHARS,
     SPECIAL_FOOTER_HTML,
@@ -62,6 +63,7 @@ class NewsItem:
     summary: str = ""
     published_at: Optional[datetime] = None
     is_snapshot: bool = False
+    also_sources: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -85,13 +87,25 @@ class WeeklyDigestReport:
     def total_items(self) -> int:
         return sum(len(cat.items) for cat in self.categories)
 
-    def to_prompt_context(self, max_items_per_category: int = 3, max_total_candidates: int = 14) -> str:
-        """Build a lean ground-truth candidate list from 14 sources so Gemini picks only the top 4-5 highlights."""
-        ranked = select_top_news_items(self, limit=max_total_candidates)
+    def to_prompt_context(
+        self,
+        max_items_per_category: int = 3,
+        max_total_candidates: int = 14,
+        *,
+        seen_urls: Optional[set[str]] = None,
+        seen_topics: Optional[set[str]] = None,
+    ) -> str:
+        """Build a lean ground-truth candidate list (deduped against history and merged across sources)."""
+        ranked = select_top_news_items(
+            self,
+            limit=max_total_candidates,
+            seen_urls=seen_urls,
+            seen_topics=seen_topics,
+        )
         lines = [
             f"Yiğilgan sana: {self.fetched_at.strftime('%Y-%m-%d %H:%M')} (+05)",
             f"Oraliq: oxirgi {self.days} kun | Faol manbalar: {self.ok_sources}/{self.total_sources} | Jami topilgan: {self.total_items}",
-            "Körsatma: quyidagi nomzodlardan FAQAT eng muhim 4–5 ta sara yangilikni tanla; qolganlarini taşlab ket.",
+            "Körsatma: quyidagi nomzodlardan FAQAT eng muhim 4–5 ta sara yangilikni tanla; marketing, şov-şuv va avvalgi dayjestdagilarni taşlab ket.",
             "",
         ]
         if not ranked:
@@ -108,10 +122,13 @@ class WeeklyDigestReport:
             date_str = item.published_at.strftime("%Y-%m-%d") if item.published_at else (
                 "snapshot" if item.is_snapshot else "yangi"
             )
+            src_label = item.source_name
+            if item.also_sources:
+                src_label = f"{src_label} + {' + '.join(item.also_sources)}"
             summary_part = f" — {item.summary}" if item.summary else ""
             cat_label = cat_titles.get(item.category, item.category)
             lines.append(
-                f"- [{cat_label} | {item.source_name} | {date_str}] {item.title}{summary_part} ({item.url})"
+                f"- [{cat_label} | {src_label} | {date_str}] {item.title}{summary_part} ({item.url})"
             )
         return "\n".join(lines).strip()
 
@@ -238,9 +255,43 @@ NEWS_SOURCES: Tuple[SourceConfig, ...] = (
     SourceConfig(
         key="latent_space",
         category="dev_tools",
-        name="Latent Space (Newsletter & Podcast)",
+        name="Latent Space / AINews (Newsletter & Podcast)",
         url="https://www.latent.space/feed",
         kind="rss",
+        fallback_url="https://latent.space/feed",
+    ),
+    # Verified RSS/Atom/Trending feeds covering the 6 required primary resources
+    SourceConfig(
+        key="simon_willison",
+        category="dev_tools",
+        name="Simon Willison's Weblog",
+        url="https://simonwillison.net/atom/everything/",
+        kind="rss",
+        fallback_url="https://simonwillison.net/",
+    ),
+    SourceConfig(
+        key="import_ai",
+        category="models",
+        name="Import AI — Jack Clark",
+        url="https://importai.substack.com/feed",
+        kind="rss",
+        fallback_url="https://importai.substack.com/",
+    ),
+    SourceConfig(
+        key="tldr_ai_feed",
+        category="agents",
+        name="TLDR AI (GitHub RSS)",
+        url="https://raw.githubusercontent.com/alan-turing-institute/ai-rss-feeds/refs/heads/main/feeds/tldr-ai.xml",
+        kind="rss",
+        fallback_url="https://github.com/alan-turing-institute/ai-rss-feeds",
+    ),
+    SourceConfig(
+        key="github_trending",
+        category="open_weight",
+        name="GitHub Trending",
+        url="https://github.com/trending?since=weekly",
+        kind="github_trending",
+        fallback_url="https://github.com/trending/python?since=weekly",
     ),
 )
 
@@ -488,6 +539,44 @@ def _parse_html_snapshot(
     return items
 
 
+def _parse_github_trending_html(
+    html_text: str,
+    source: SourceConfig,
+    max_items: int = 5,
+) -> List[NewsItem]:
+    """Parse GitHub Trending HTML (<article class=\"Box-row\">) into grounded NewsItem entries."""
+    items: List[NewsItem] = []
+    for block in re.findall(r'<article[^>]*class=["\'][^"\']*Box-row[^"\']*["\'][^>]*>(.*?)</article>', html_text, re.DOTALL | re.IGNORECASE):
+        repo_match = re.search(r'<h2[^>]*>.*?<a[^>]+href=["\']/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)["\']', block, re.DOTALL | re.IGNORECASE)
+        if not repo_match:
+            continue
+        repo_name = repo_match.group(1).strip()
+        desc_match = re.search(r"<p[^>]*>(.*?)</p>", block, re.DOTALL | re.IGNORECASE)
+        desc = _strip_html(desc_match.group(1), max_len=150) if desc_match else ""
+        lang_match = re.search(r'itemprop=["\']programmingLanguage["\'][^>]*>([^<]+)<', block, re.IGNORECASE)
+        parts = []
+        if lang_match:
+            parts.append(lang_match.group(1).strip())
+        if desc:
+            parts.append(desc)
+        items.append(
+            NewsItem(
+                category=source.category,
+                source_name=source.name,
+                title=repo_name,
+                url=f"https://github.com/{repo_name}",
+                summary=" — ".join(parts),
+                published_at=None,
+                is_snapshot=False,
+            )
+        )
+        if len(items) >= max_items:
+            break
+    if not items:
+        return _parse_html_snapshot(html_text, source, max_items=max_items)
+    return items
+
+
 def parse_source_response(
     raw_text: str,
     source: SourceConfig,
@@ -505,6 +594,8 @@ def parse_source_response(
         if stripped.startswith("{"):
             return _parse_hf_space_json(raw_text, source, cutoff_dt)
         return _parse_html_snapshot(raw_text, source)
+    if source.kind == "github_trending":
+        return _parse_github_trending_html(raw_text, source)
     if source.kind == "rss":
         if "xml" in ct_low or "rss" in ct_low or "atom" in ct_low or stripped.startswith("<?xml") or "<rss" in stripped[:300].lower() or "<feed" in stripped[:300].lower():
             try:
@@ -616,31 +707,151 @@ async def fetch_weekly_ai_news(
     )
 
 
+_TITLE_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "by", "for", "from", "how", "in",
+    "is", "it", "new", "of", "on", "or", "the", "this", "to", "with", "ai",
+}
+_MARKETING_RUMOR_RE = re.compile(
+    r"\b(rumor|rumours?|unconfirmed|leaked?|sponsored|advertisement|webinar|register\s+now|"
+    r"discount|promo\s+code|giveaway|limited\s+time\s+offer)\b",
+    re.IGNORECASE,
+)
+_PRIORITY_KEYWORDS_RE = re.compile(
+    r"\b(model|release|open[- ]weight|agent|agents|rag|mcp|tool\s+calling|function\s+calling|"
+    r"inference|latency|cost|quantiz|vllm|coding|benchmark|weights|sdk|api)\b",
+    re.IGNORECASE,
+)
+
+
+def _normalize_url(url: str) -> str:
+    return (url or "").strip().lower().split("#", 1)[0].split("?", 1)[0].rstrip("/")
+
+
+def _title_tokens(title: str) -> set[str]:
+    return {
+        tok
+        for tok in re.findall(r"[a-z0-9]+", (title or "").lower())
+        if len(tok) > 2 and tok not in _TITLE_STOPWORDS
+    }
+
+
+def _titles_match(tokens_a: set[str], tokens_b: set[str]) -> bool:
+    if not tokens_a or not tokens_b:
+        return False
+    inter = tokens_a & tokens_b
+    if len(inter) < 2:
+        return False
+    union = tokens_a | tokens_b
+    return (len(inter) / len(union)) >= 0.55
+
+
+def _merge_and_filter_items(
+    all_items: List[NewsItem],
+    *,
+    seen_urls: Optional[set[str]] = None,
+    seen_topics: Optional[set[str]] = None,
+) -> List[NewsItem]:
+    """Filter marketing/rumors and previous digest duplicates, and merge same stories across sources."""
+    norm_seen_urls = {_normalize_url(u) for u in (seen_urls or set()) if u}
+    norm_seen_topics = {t.strip().lower() for t in (seen_topics or set()) if t}
+    seen_topic_tokens = [_title_tokens(t) for t in norm_seen_topics if t]
+
+    merged: List[NewsItem] = []
+    merged_tokens: List[set[str]] = []
+    merged_urls: List[str] = []
+
+    for item in all_items:
+        haystack = f"{item.title} {item.summary}"
+        if _MARKETING_RUMOR_RE.search(haystack):
+            continue
+
+        norm_u = _normalize_url(item.url)
+        norm_t = item.title.strip().lower()
+        toks = _title_tokens(item.title)
+
+        if norm_u and norm_u in norm_seen_urls:
+            continue
+        if norm_t and norm_t in norm_seen_topics:
+            continue
+        if toks and any(_titles_match(toks, prev_toks) for prev_toks in seen_topic_tokens):
+            continue
+
+        # Merge same news story appearing in multiple sources into a single entry
+        dup_idx: Optional[int] = None
+        for idx, existing in enumerate(merged):
+            if norm_u and norm_u == merged_urls[idx]:
+                dup_idx = idx
+                break
+            if toks and _titles_match(toks, merged_tokens[idx]):
+                dup_idx = idx
+                break
+
+        if dup_idx is not None:
+            target = merged[dup_idx]
+            if item.source_name != target.source_name and item.source_name not in target.also_sources:
+                target.also_sources.append(item.source_name)
+            if len(item.summary) > len(target.summary):
+                target.summary = item.summary
+            if target.published_at is None and item.published_at is not None:
+                target.published_at = item.published_at
+                target.is_snapshot = False
+            continue
+
+        merged.append(
+            NewsItem(
+                category=item.category,
+                source_name=item.source_name,
+                title=item.title,
+                url=item.url,
+                summary=item.summary,
+                published_at=item.published_at,
+                is_snapshot=item.is_snapshot,
+                also_sources=list(item.also_sources),
+            )
+        )
+        merged_tokens.append(toks)
+        merged_urls.append(norm_u)
+
+    return merged
+
+
 def select_top_news_items(
     report: WeeklyDigestReport,
     *,
     limit: int = 5,
+    seen_urls: Optional[set[str]] = None,
+    seen_topics: Optional[set[str]] = None,
 ) -> List[NewsItem]:
-    """Select the top `limit` most valuable, diverse, deduplicated items across all 14 sources."""
+    """Select the top `limit` unique, non-marketing, high-priority items across all sources."""
     all_items: List[NewsItem] = [item for cat in report.categories for item in cat.items]
     if not all_items or limit <= 0:
         return []
 
-    def _sort_key(item: NewsItem) -> Tuple[int, int, int, float]:
-        is_dated = 1 if (not item.is_snapshot and item.published_at is not None) else 0
-        has_summary = 1 if item.summary.strip() else 0
-        not_snapshot = 1 if not item.is_snapshot else 0
-        ts = item.published_at.timestamp() if item.published_at is not None else 0.0
-        return (is_dated, not_snapshot, has_summary, ts)
+    filtered = _merge_and_filter_items(
+        all_items,
+        seen_urls=seen_urls,
+        seen_topics=seen_topics,
+    )
+    if not filtered:
+        return []
 
-    ranked = sorted(all_items, key=_sort_key, reverse=True)
+    def _sort_key(item: NewsItem) -> Tuple[int, int, int, int, float]:
+        is_dated = 1 if (not item.is_snapshot and item.published_at is not None) else 0
+        not_snapshot = 1 if not item.is_snapshot else 0
+        multi_source = 1 if item.also_sources else 0
+        priority = 1 if _PRIORITY_KEYWORDS_RE.search(f"{item.title} {item.summary}") else 0
+        has_summary = 1 if item.summary.strip() else 0
+        ts = item.published_at.timestamp() if item.published_at is not None else 0.0
+        return (is_dated, not_snapshot, multi_source + priority, has_summary, ts)
+
+    ranked = sorted(filtered, key=_sort_key, reverse=True)
     selected: List[NewsItem] = []
     used_keys: set[str] = set()
     used_categories: set[str] = set()
 
     # Pass 1: maximize category diversity (1 strongest item per category first)
     for item in ranked:
-        dedup_key = (item.url or item.title).strip().lower()
+        dedup_key = _normalize_url(item.url) or item.title.strip().lower()
         if dedup_key in used_keys or item.category in used_categories:
             continue
         selected.append(item)
@@ -651,7 +862,7 @@ def select_top_news_items(
 
     # Pass 2: fill remaining slots with next highest-ranked unique items
     for item in ranked:
-        dedup_key = (item.url or item.title).strip().lower()
+        dedup_key = _normalize_url(item.url) or item.title.strip().lower()
         if dedup_key in used_keys:
             continue
         selected.append(item)
@@ -680,9 +891,16 @@ def build_digest_fallback_html(
     *,
     max_chars: int = DIGEST_RECOMMENDED_MAX_CHARS,
     max_items: int = 5,
+    seen_urls: Optional[set[str]] = None,
+    seen_topics: Optional[set[str]] = None,
 ) -> str:
-    """Build a concise (target 1200-1800 chars, top 4-5 items), grounded New Uzbek Latin HTML digest."""
-    top_items = select_top_news_items(report, limit=max_items)
+    """Build a concise (target 1200-1800 chars, top 4-5 items, <=3800 hard cap), grounded New Uzbek Latin HTML digest."""
+    top_items = select_top_news_items(
+        report,
+        limit=max_items,
+        seen_urls=seen_urls,
+        seen_topics=seen_topics,
+    )
     cat_emoji = {cat.key: cat.emoji for cat in DIGEST_CATEGORIES}
     cat_short = {
         "models": "LLM modellar",
@@ -711,7 +929,7 @@ def build_digest_fallback_html(
 
     if not top_items:
         lines.append(
-            f"📡 14 ta manbadan oxirgi {report.days} kunda tasdiqlangan yangi yozuv olinmadi "
+            f"📡 {report.total_sources} ta manbadan oxirgi {report.days} kunda tasdiqlangan yangi yozuv olinmadi "
             f"(faol: {report.ok_sources}/{report.total_sources})."
         )
         lines.append("— Uydirma xabar qöşilmadi; keyingi tekşiruvda faqat real yangiliklar tanlanadi.")
@@ -719,7 +937,10 @@ def build_digest_fallback_html(
         for item in top_items:
             em = cat_emoji.get(item.category, "📌")
             safe_title = html.escape(item.title[:95])
-            safe_src = html.escape(item.source_name)
+            src_label = item.source_name
+            if item.also_sources:
+                src_label = f"{src_label} + {item.also_sources[0]}"
+            safe_src = html.escape(src_label)
             safe_url = html.escape(item.url, quote=True)
             tag = "snapshot" if item.is_snapshot else (
                 item.published_at.strftime("%Y-%m-%d") if item.published_at else "yangi"
@@ -738,7 +959,7 @@ def build_digest_fallback_html(
         "💻 <b>Qisqa amaliy kod (7 kunlik filtr):</b>",
         _short_safe_code_snippet(digest_number),
         "",
-        "📌 Xulosa: 14 ta manbadan faqat eng muhim faktlar saralandi — qaysi biri böyiça alohida kod posti kerak? 👇",
+        "📌 Uşbu yangiliklardan qaysi birini öz loyihangizda sinab körmoqçisiz? 👇",
         "",
         DIGEST_HASHTAGS,
         "",
@@ -749,7 +970,7 @@ def build_digest_fallback_html(
     _, validated, _ = validate_weekly_digest_html(
         raw_html,
         digest_number=digest_number,
-        max_chars=TELEGRAM_MESSAGE_LIMIT,
+        max_chars=DIGEST_HARD_MAX_CHARS,
         recommended_max_chars=max_chars,
     )
-    return enforce_telegram_length_limit(validated, max_chars=min(max_chars, TELEGRAM_MESSAGE_LIMIT))
+    return enforce_telegram_length_limit(validated, max_chars=min(max_chars, DIGEST_HARD_MAX_CHARS))

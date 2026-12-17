@@ -19,6 +19,7 @@ SPECIAL_HASHTAGS = "#ai_engineering #python #build_in_public"
 DIGEST_HASHTAGS = "#ai_digest #ai_engineering #python #build_in_public"
 REPO_HASHTAGS = "#github #python #ai_engineering #open_source"
 DIGEST_RECOMMENDED_MAX_CHARS = 2200
+DIGEST_HARD_MAX_CHARS = 3800
 TELEGRAM_MESSAGE_LIMIT = 4096
 SPECIAL_FOOTER_HTML = (
     '📩 Aloqa: @ltzz_999 | 💻 GitHub: '
@@ -680,10 +681,10 @@ def validate_weekly_digest_html(
     raw_post: str,
     *,
     digest_number: int,
-    max_chars: int = TELEGRAM_MESSAGE_LIMIT,
+    max_chars: int = DIGEST_HARD_MAX_CHARS,
     recommended_max_chars: int = DIGEST_RECOMMENDED_MAX_CHARS,
 ) -> Tuple[bool, str, List[str]]:
-    """Validate concise Weekly AI Engineering Digest HTML (top 4-5 items, code block, >=5 emojis, <=2200 rec / <=4096 limit)."""
+    """Validate concise Weekly AI Engineering Digest HTML (top 4-5 items, >=5 emojis, <=2200 rec / <=3800 hard limit)."""
     _, final_post, issues = validate_and_format_html(
         raw_post,
         footer_html=SPECIAL_FOOTER_HTML,
@@ -700,6 +701,12 @@ def validate_weekly_digest_html(
         )
         if len(final_post) > max_chars:
             final_post = enforce_telegram_length_limit(final_post, max_chars=max_chars)
+
+    prose_only = _strip_code_blocks(final_post)
+    if "__" in prose_only:
+        issues.append("Matnda qoldiq Markdown '__' belgisi topildi")
+    if re.search(r"\[[^\]]+\]\(https?://[^\)]+\)", prose_only):
+        issues.append("Matnda qoldiq Markdown havolasi [matn](url) topildi")
 
     expected_tag = f"AI Dayjest #{digest_number:02d}"
     if expected_tag.lower() not in final_post.lower():

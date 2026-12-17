@@ -1304,6 +1304,15 @@ class ContentQueueDB:
                 );
             """)
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS weekly_digest_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    digest_number INTEGER NOT NULL,
+                    item_url TEXT,
+                    topic_norm TEXT NOT NULL,
+                    published_at TEXT NOT NULL
+                );
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS channel_polls (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     poll_key TEXT UNIQUE NOT NULL,
@@ -1839,6 +1848,70 @@ class ContentQueueDB:
                 "ORDER BY digest_number DESC LIMIT 1"
             ).fetchone()
             return dict(row) if row else None
+
+    def record_weekly_digest_items(
+        self,
+        digest_number: int,
+        items: List[Dict[str, str]],
+    ) -> None:
+        """Persist published digest item URLs and normalized topics for cross-week deduplication."""
+        if not items:
+            return
+        now_str = self._now_tashkent_str()
+        with closing(self._get_connection()) as conn:
+            conn.execute(
+                "DELETE FROM weekly_digest_items WHERE digest_number = ?",
+                (digest_number,),
+            )
+            for item in items:
+                url = str(item.get("url") or "").strip().lower()
+                topic = str(item.get("title") or item.get("topic") or "").strip().lower()
+                if not url and not topic:
+                    continue
+                conn.execute(
+                    "INSERT INTO weekly_digest_items (digest_number, item_url, topic_norm, published_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (digest_number, url, topic, now_str),
+                )
+            conn.commit()
+
+    def get_published_digest_history(self) -> tuple[set[str], set[str]]:
+        """Return (seen_urls, seen_topics) across all previously published weekly digests."""
+        import re as _re
+
+        seen_urls: set[str] = set()
+        seen_topics: set[str] = set()
+
+        with closing(self._get_connection()) as conn:
+            tables = {
+                row[0]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table';").fetchall()
+            }
+            if "weekly_digest_items" in tables:
+                for row in conn.execute(
+                    "SELECT item_url, topic_norm FROM weekly_digest_items"
+                ).fetchall():
+                    if row[0]:
+                        seen_urls.add(str(row[0]).strip().lower().split("?", 1)[0].rstrip("/"))
+                    if row[1]:
+                        seen_topics.add(str(row[1]).strip().lower())
+
+            if "weekly_digests" in tables:
+                for row in conn.execute(
+                    "SELECT title, content_html FROM weekly_digests WHERE status = 'published'"
+                ).fetchall():
+                    if row[0]:
+                        seen_topics.add(str(row[0]).strip().lower())
+                    html_body = str(row[1] or "")
+                    for href in _re.findall(r'href=["\'](https?://[^"\']+)["\']', html_body, _re.IGNORECASE):
+                        low = href.strip().lower().split("?", 1)[0].rstrip("/")
+                        if "github.com/jumanazarov-coder" in low:
+                            continue
+                        seen_urls.add(low)
+                    for code_span in _re.findall(r"<code>([^<]{8,140})</code>", html_body, _re.IGNORECASE):
+                        seen_topics.add(code_span.strip().lower())
+
+        return seen_urls, seen_topics
 
     # --- Channel Polls & Quizzes (duplicate-guarded) ---
 
