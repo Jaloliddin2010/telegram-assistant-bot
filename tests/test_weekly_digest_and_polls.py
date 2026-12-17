@@ -138,7 +138,7 @@ def _make_sample_atom(now_utc: datetime) -> str:
 
 def test_seven_categories_and_verified_sources_including_six_required():
     assert len(DIGEST_CATEGORIES) == 7
-    assert len(NEWS_SOURCES) == 18
+    assert len(NEWS_SOURCES) == 27
 
     cat_keys = {c.key for c in DIGEST_CATEGORIES}
     assert cat_keys == {"models", "agents", "rag", "mcp_tools", "inference", "open_weight", "dev_tools"}
@@ -219,7 +219,7 @@ async def test_news_fetcher_filters_recent_and_handles_failures_gracefully():
         return 503, "", "text/plain"
 
     report = await fetch_weekly_ai_news(days=7, url_fetcher=fake_fetcher, now_dt=now_utc)
-    assert report.total_sources == 18
+    assert report.total_sources == 27
     assert report.ok_sources == 5
     assert report.total_items == 5
 
@@ -235,7 +235,7 @@ async def test_news_fetcher_filters_recent_and_handles_failures_gracefully():
 
     ctx = report.to_prompt_context()
     assert "4–5 ta sara yangilik" in ctx.lower()
-    assert "5/18" in ctx
+    assert "5/27" in ctx
 
     fallback_html = build_digest_fallback_html(1, report)
     ok, validated, issues = validate_weekly_digest_html(fallback_html, digest_number=1)

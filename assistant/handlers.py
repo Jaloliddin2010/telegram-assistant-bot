@@ -36,6 +36,8 @@ from assistant.html_formatter import (
     validate_special_post_html,
     validate_unified_brand_post,
 )
+from assistant.media_sender import send_news_media_post
+from assistant.news_fetcher import fetch_media_news_items, format_real_news_post_html
 from assistant.polls import format_poll_preview_html, format_poll_results_html
 from assistant.scheduler import DailyChannelScheduler, build_special_hitl_keyboard
 from assistant.service import Assistant
@@ -180,6 +182,7 @@ def build_router(
             f"<b>Haftalik Dayjest, GitHub &amp; Poll buyruqlari:</b>\n"
             f"• <code>/digest_preview</code> — Navbatdagi Haftalik AI Dayjestni köriş\n"
             f"• <code>/digest_now</code> — Haftalik AI Dayjestni darhol kanalga çiqariş\n"
+            f"• <code>/news_media [send]</code> — Real RSS AI yangilik (rasm/qisqa video bilan)\n"
             f"• <code>/repo_preview</code> — Navbatdagi GitHub topilmasini köriş\n"
             f"• <code>/repo_now</code> — GitHub topilmasini darhol kanalga çiqariş\n"
             f"• <code>/poll_preview [quiz|regular]</code> — Navbatdagi Quiz / sörovnomani köriş\n"
@@ -1286,6 +1289,61 @@ def build_router(
         sched = _active_scheduler(bot)
         ok, msg, _ = await sched.publish_next_repo_spotlight(dry_run=False, use_github_api=True)
         await message.answer(msg if ok else f"⚠️ {msg}")
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("news_media"))
+    async def cmd_news_media(message: Message, bot: Any) -> None:
+        parts = (message.text or "").split(maxsplit=1)
+        arg = parts[1].strip().lower() if len(parts) > 1 else ""
+        publish_to_channel = arg in ("send", "publish", "channel")
+
+        target_chat: int | str = message.chat.id
+        if publish_to_channel:
+            chan = assistant.channel_store.channel_id
+            if not chan:
+                await message.answer("⚠️ Kanal ulanmagan! Avval /setchannel orqali ulang.")
+                return
+            target_chat = parse_target_chat(chan)
+
+        wait_msg = await message.answer(
+            to_new_uzbek_alphabet("⏳ <i>Haqiqiy RSS manbalardan AI yangilik va media qidirilmoqda...</i>"),
+            parse_mode="HTML",
+        )
+        try:
+            items = await fetch_media_news_items(days=7, limit=1, enrich_media=True)
+            if not items:
+                await wait_msg.edit_text(
+                    to_new_uzbek_alphabet("⚠️ Oxirgi 7 kunda real RSS manbalardan yangilik topilmadi."),
+                    parse_mode="HTML",
+                )
+                return
+
+            item = items[0]
+            post_html = format_real_news_post_html(item)
+            sent_kind, _ = await send_news_media_post(
+                bot,
+                target_chat,
+                post_html,
+                media_url=item.media_url,
+                media_type=item.media_type,
+                thumbnail_url=item.thumbnail_url,
+                duration_seconds=item.duration_seconds,
+                article_url=item.url,
+            )
+            dest_label = "kanalga yuborildi" if publish_to_channel else "preview yuborildi"
+            await wait_msg.edit_text(
+                to_new_uzbek_alphabet(
+                    f"✅ <b>Real media yangilik {dest_label}</b>\n"
+                    f"📡 Manba: <code>{html.escape(item.source_name)}</code> | "
+                    f"Tur: <code>{sent_kind}</code>"
+                ),
+                parse_mode="HTML",
+            )
+        except Exception as exc:
+            err_safe = html.escape(str(exc)[:250])
+            await wait_msg.edit_text(
+                to_new_uzbek_alphabet(f"❌ <b>Real media yangilik xatoligi:</b> <code>{err_safe}</code>"),
+                parse_mode="HTML",
+            )
 
     # 4f-2. Instagram Content Converter (/to_ig) & Weekly Statistics (/stats) — Owner Only
     @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("to_ig"))

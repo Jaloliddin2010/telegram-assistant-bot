@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urljoin, urlparse
 
 import aiohttp
 
@@ -35,6 +36,8 @@ logger = logging.getLogger("news_fetcher")
 
 TZ_TASHKENT = timezone(timedelta(hours=5))
 DEFAULT_USER_AGENT = "JumanazarovAIEngineeringBot/1.0 (+https://t.me/Jumanazarov_Coder)"
+MAX_VIDEO_DURATION_SECONDS = 180
+MEDIA_PAGE_TIMEOUT_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -64,6 +67,10 @@ class NewsItem:
     published_at: Optional[datetime] = None
     is_snapshot: bool = False
     also_sources: List[str] = field(default_factory=list)
+    media_url: Optional[str] = None
+    media_type: Optional[str] = None  # "video", "animation", "photo", or None
+    thumbnail_url: Optional[str] = None
+    duration_seconds: Optional[int] = None
 
 
 @dataclass
@@ -295,6 +302,76 @@ NEWS_SOURCES: Tuple[SourceConfig, ...] = (
     ),
 )
 
+# Real internet RSS feeds with media/image/video support (no AI-generated media or invented links)
+MEDIA_NEWS_SOURCES: Tuple[SourceConfig, ...] = (
+    SourceConfig(
+        key="openai_news",
+        category="models",
+        name="OpenAI News",
+        url="https://openai.com/news/rss.xml",
+        kind="rss",
+    ),
+    SourceConfig(
+        key="huggingface_blog",
+        category="open_weight",
+        name="Hugging Face Blog",
+        url="https://huggingface.co/blog/feed.xml",
+        kind="rss",
+    ),
+    SourceConfig(
+        key="nvidia_blog",
+        category="inference",
+        name="NVIDIA Blog",
+        url="https://blogs.nvidia.com/feed/",
+        kind="rss",
+    ),
+    SourceConfig(
+        key="techcrunch_ai",
+        category="models",
+        name="TechCrunch AI",
+        url="https://techcrunch.com/category/artificial-intelligence/feed/",
+        kind="rss",
+    ),
+    SourceConfig(
+        key="the_verge_ai",
+        category="models",
+        name="The Verge AI",
+        url="https://www.theverge.com/rss/artificial-intelligence/index.xml",
+        kind="rss",
+        fallback_url="https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
+    ),
+    SourceConfig(
+        key="ars_technica_ai",
+        category="dev_tools",
+        name="Ars Technica AI",
+        url="https://arstechnica.com/ai/feed/",
+        kind="rss",
+    ),
+    SourceConfig(
+        key="techcrunch_videos",
+        category="dev_tools",
+        name="TechCrunch Videos",
+        url="https://techcrunch.com/video/feed/",
+        kind="rss",
+    ),
+    SourceConfig(
+        key="youtube_ai_engineer",
+        category="agents",
+        name="AI Engineer (YouTube)",
+        url="https://www.youtube.com/feeds/videos.xml?channel_id=UCLKPca3kwwd-B59HNr-_lvA",
+        kind="rss",
+    ),
+    SourceConfig(
+        key="youtube_two_minute_papers",
+        category="models",
+        name="Two Minute Papers (YouTube)",
+        url="https://www.youtube.com/feeds/videos.xml?channel_id=UCbfYPyITQ-7l4upoX8nvctg",
+        kind="rss",
+    ),
+)
+
+NEWS_SOURCES = NEWS_SOURCES + MEDIA_NEWS_SOURCES
+
 
 def _strip_html(raw: str, max_len: int = 180) -> str:
     if not raw:
@@ -335,13 +412,347 @@ def _local_tag(tag: str) -> str:
     return tag.lower()
 
 
+def _is_http_url(url: Optional[str]) -> bool:
+    if not url:
+        return False
+    parsed = urlparse(url.strip())
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+def is_youtube_url(url: Optional[str]) -> bool:
+    """Return True if URL points to YouTube or youtu.be."""
+    if not url:
+        return False
+    host = (urlparse(url.strip()).netloc or "").lower()
+    return any(dom in host for dom in ("youtube.com", "youtu.be", "youtube-nocookie.com"))
+
+
+def is_direct_mp4_url(url: Optional[str], mime_type: str = "") -> bool:
+    """Return True if URL or MIME type identifies a direct MP4 video stream."""
+    if not _is_http_url(url) or is_youtube_url(url):
+        return False
+    path = urlparse(url.strip()).path.lower()
+    if path.endswith(".mp4"):
+        return True
+    return "video/mp4" in (mime_type or "").lower() and not any(
+        path.endswith(ext) for ext in (".html", ".htm", ".php", ".m3u8", ".mpd")
+    )
+
+
+def is_direct_gif_url(url: Optional[str], mime_type: str = "") -> bool:
+    """Return True if URL or MIME type identifies a direct GIF animation."""
+    if not _is_http_url(url):
+        return False
+    path = urlparse(url.strip()).path.lower()
+    if path.endswith(".gif"):
+        return True
+    return (mime_type or "").lower().split(";", 1)[0].strip() == "image/gif"
+
+
+def _parse_duration_seconds(value: Any) -> Optional[int]:
+    """Parse duration expressed as seconds, MM:SS, HH:MM:SS, or ISO-8601 PTxHxMxS."""
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)?", raw):
+        return max(0, int(float(raw)))
+    if re.fullmatch(r"\d+:\d{1,2}(?::\d{1,2})?", raw):
+        parts = [int(p) for p in raw.split(":")]
+        if len(parts) == 2:
+            return parts[0] * 60 + parts[1]
+        return parts[0] * 3600 + parts[1] * 60 + parts[2]
+    iso_match = re.fullmatch(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", raw, re.IGNORECASE)
+    if iso_match and any(iso_match.groups()):
+        hrs = int(iso_match.group(1) or 0)
+        mins = int(iso_match.group(2) or 0)
+        secs = int(iso_match.group(3) or 0)
+        return hrs * 3600 + mins * 60 + secs
+    return None
+
+
+def _classify_media_url(url: Optional[str], mime_type: str = "", medium: str = "") -> Optional[str]:
+    """Classify a verified http(s) URL as 'video', 'animation', 'photo', or None."""
+    if not _is_http_url(url) or is_youtube_url(url):
+        return None
+    if is_direct_gif_url(url, mime_type):
+        return "animation"
+    if is_direct_mp4_url(url, mime_type):
+        return "video"
+    path = urlparse(url.strip()).path.lower()
+    mime_low = (mime_type or "").lower()
+    med_low = (medium or "").lower()
+    if mime_low.startswith("image/") or med_low == "image" or path.endswith(
+        (".jpg", ".jpeg", ".png", ".webp", ".avif")
+    ):
+        return "photo"
+    return None
+
+
+def _finalize_media_fields(
+    *,
+    article_url: str,
+    media_url: Optional[str],
+    media_type: Optional[str],
+    thumbnail_url: Optional[str],
+    duration_seconds: Optional[int],
+    max_video_seconds: int = MAX_VIDEO_DURATION_SECONDS,
+) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[int]]:
+    """Apply strict YouTube and >180s video duration fallback rules."""
+    thumb = thumbnail_url.strip() if _is_http_url(thumbnail_url) else None
+    m_url = media_url.strip() if _is_http_url(media_url) else None
+    m_type = media_type if m_url else None
+
+    if is_youtube_url(article_url) or is_youtube_url(m_url):
+        return (thumb, "photo" if thumb else None, thumb, duration_seconds)
+
+    if m_type == "video":
+        if duration_seconds is not None and duration_seconds > max_video_seconds:
+            return (thumb, "photo" if thumb else None, thumb, duration_seconds)
+        if not is_direct_mp4_url(m_url):
+            return (thumb, "photo" if thumb else None, thumb, duration_seconds)
+        return (m_url, "video", thumb, duration_seconds)
+
+    if m_type == "animation" and is_direct_gif_url(m_url):
+        return (m_url, "animation", thumb, duration_seconds)
+
+    if m_type == "photo" and m_url:
+        return (m_url, "photo", thumb or m_url, duration_seconds)
+
+    if thumb:
+        return (thumb, "photo", thumb, duration_seconds)
+
+    return (None, None, None, duration_seconds)
+
+
+def _extract_rss_entry_media(elem: ET.Element, article_url: str) -> Dict[str, Any]:
+    """Step 1: extract real media URLs and duration from RSS/Atom tags (<enclosure>, <media:*>, <itunes:duration>)."""
+    video_url: Optional[str] = None
+    anim_url: Optional[str] = None
+    photo_url: Optional[str] = None
+    thumb_url: Optional[str] = None
+    duration_seconds: Optional[int] = None
+    description_hint = ""
+
+    def _visit(node: ET.Element) -> None:
+        nonlocal video_url, anim_url, photo_url, thumb_url, duration_seconds, description_hint
+        for child in node:
+            full_tag = child.tag.lower()
+            ctag = _local_tag(child.tag)
+            attrs = {k.lower(): v.strip() for k, v in child.attrib.items() if isinstance(v, str)}
+
+            if ctag == "group":
+                _visit(child)
+                continue
+
+            if ctag == "duration":
+                parsed_dur = _parse_duration_seconds(child.text)
+                if parsed_dur is not None and duration_seconds is None:
+                    duration_seconds = parsed_dur
+                continue
+
+            if ctag == "description" and ("media" in full_tag or "mrss" in full_tag) and not description_hint:
+                description_hint = _strip_html("".join(child.itertext()), max_len=170)
+                continue
+
+            if ctag == "thumbnail":
+                t_url = attrs.get("url", "")
+                if _is_http_url(t_url) and not thumb_url:
+                    thumb_url = t_url
+                continue
+
+            if ctag == "enclosure":
+                e_url = attrs.get("url", "")
+                e_type = attrs.get("type", "")
+                e_dur = _parse_duration_seconds(attrs.get("duration"))
+                if e_dur is not None and duration_seconds is None:
+                    duration_seconds = e_dur
+                kind = _classify_media_url(e_url, e_type)
+                if kind == "video" and not video_url:
+                    video_url = e_url
+                elif kind == "animation" and not anim_url:
+                    anim_url = e_url
+                elif kind == "photo" and not photo_url:
+                    photo_url = e_url
+                continue
+
+            if ctag == "content" and attrs.get("url"):
+                mc_url = attrs.get("url", "")
+                mc_type = attrs.get("type", "")
+                mc_med = attrs.get("medium", "")
+                mc_dur = _parse_duration_seconds(attrs.get("duration"))
+                if mc_dur is not None and duration_seconds is None:
+                    duration_seconds = mc_dur
+                kind = _classify_media_url(mc_url, mc_type, mc_med)
+                if kind == "video" and not video_url:
+                    video_url = mc_url
+                elif kind == "animation" and not anim_url:
+                    anim_url = mc_url
+                elif kind == "photo" and not photo_url:
+                    photo_url = mc_url
+                continue
+
+            if ctag == "link" and attrs.get("rel", "").lower() == "enclosure" and attrs.get("href"):
+                l_url = attrs.get("href", "")
+                l_type = attrs.get("type", "")
+                kind = _classify_media_url(l_url, l_type)
+                if kind == "video" and not video_url:
+                    video_url = l_url
+                elif kind == "animation" and not anim_url:
+                    anim_url = l_url
+                elif kind == "photo" and not photo_url:
+                    photo_url = l_url
+
+    _visit(elem)
+
+    if video_url:
+        cand_url, cand_type = video_url, "video"
+    elif anim_url:
+        cand_url, cand_type = anim_url, "animation"
+    elif photo_url:
+        cand_url, cand_type = photo_url, "photo"
+    elif thumb_url:
+        cand_url, cand_type = thumb_url, "photo"
+    else:
+        cand_url, cand_type = None, None
+
+    final_url, final_type, final_thumb, final_dur = _finalize_media_fields(
+        article_url=article_url,
+        media_url=cand_url,
+        media_type=cand_type,
+        thumbnail_url=thumb_url or photo_url,
+        duration_seconds=duration_seconds,
+    )
+    return {
+        "media_url": final_url,
+        "media_type": final_type,
+        "thumbnail_url": final_thumb,
+        "duration_seconds": final_dur,
+        "description_hint": description_hint,
+    }
+
+
+def _parse_meta_tags(html_text: str) -> Dict[str, List[str]]:
+    """Parse <meta> tags regardless of attribute ordering."""
+    meta_map: Dict[str, List[str]] = {}
+    for tag_match in re.finditer(r"<meta\b[^>]*>", html_text or "", re.IGNORECASE):
+        tag_str = tag_match.group(0)
+        key_match = re.search(
+            r'\b(?:property|name)\s*=\s*(?:"([^"]+)"|\'([^\']+)\'|([^\s>]+))',
+            tag_str,
+            re.IGNORECASE,
+        )
+        val_match = re.search(
+            r'\bcontent\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))',
+            tag_str,
+            re.IGNORECASE,
+        )
+        if not key_match or not val_match:
+            continue
+        key = next(g for g in key_match.groups() if g is not None).strip().lower()
+        val = next(g for g in val_match.groups() if g is not None).strip()
+        if key and val:
+            meta_map.setdefault(key, []).append(html.unescape(val))
+    return meta_map
+
+
+def extract_media_from_html(
+    html_text: str,
+    page_url: str,
+    *,
+    max_video_seconds: int = MAX_VIDEO_DURATION_SECONDS,
+) -> Dict[str, Any]:
+    """Step 2: extract real video (og:video, <video><source>) or image (og:image, twitter:image) from HTML."""
+    if not html_text:
+        return {"media_url": None, "media_type": None, "thumbnail_url": None, "duration_seconds": None}
+
+    meta_map = _parse_meta_tags(html_text)
+
+    def _resolve(raw_val: str) -> Optional[str]:
+        abs_url = urljoin(page_url, html.unescape(raw_val.strip()))
+        return abs_url if _is_http_url(abs_url) else None
+
+    duration_seconds: Optional[int] = None
+    for dkey in ("og:video:duration", "video:duration"):
+        if dkey in meta_map:
+            parsed = _parse_duration_seconds(meta_map[dkey][0])
+            if parsed is not None:
+                duration_seconds = parsed
+                break
+    if duration_seconds is None:
+        ld_dur = re.search(r'"duration"\s*:\s*"(PT[^"]+)"', html_text, re.IGNORECASE)
+        if ld_dur:
+            duration_seconds = _parse_duration_seconds(ld_dur.group(1))
+
+    thumb_url: Optional[str] = None
+    for ikey in ("og:image:secure_url", "og:image:url", "og:image", "twitter:image:src", "twitter:image"):
+        for raw_img in meta_map.get(ikey, []):
+            resolved = _resolve(raw_img)
+            if resolved:
+                thumb_url = resolved
+                break
+        if thumb_url:
+            break
+
+    video_candidates: List[Tuple[str, str]] = []
+    for vkey in ("og:video:secure_url", "og:video:url", "og:video"):
+        for raw_vid in meta_map.get(vkey, []):
+            resolved = _resolve(raw_vid)
+            if resolved:
+                video_candidates.append((resolved, ""))
+
+    for video_block in re.findall(r"<video\b[^>]*>.*?</video>", html_text, re.DOTALL | re.IGNORECASE):
+        v_src = re.search(r'<video\b[^>]*\bsrc\s*=\s*["\']([^"\']+)["\']', video_block, re.IGNORECASE)
+        if v_src:
+            resolved = _resolve(v_src.group(1))
+            if resolved:
+                video_candidates.append((resolved, ""))
+        for src_tag in re.findall(r"<source\b[^>]*>", video_block, re.IGNORECASE):
+            s_url_m = re.search(r'\bsrc\s*=\s*["\']([^"\']+)["\']', src_tag, re.IGNORECASE)
+            if not s_url_m:
+                continue
+            s_type_m = re.search(r'\btype\s*=\s*["\']([^"\']+)["\']', src_tag, re.IGNORECASE)
+            resolved = _resolve(s_url_m.group(1))
+            if resolved:
+                video_candidates.append((resolved, s_type_m.group(1) if s_type_m else ""))
+
+    cand_url: Optional[str] = None
+    cand_type: Optional[str] = None
+    for v_url, v_mime in video_candidates:
+        kind = _classify_media_url(v_url, v_mime)
+        if kind == "video":
+            cand_url, cand_type = v_url, "video"
+            break
+        if kind == "animation" and not cand_url:
+            cand_url, cand_type = v_url, "animation"
+
+    if not cand_url and thumb_url:
+        cand_url, cand_type = thumb_url, "photo"
+
+    final_url, final_type, final_thumb, final_dur = _finalize_media_fields(
+        article_url=page_url,
+        media_url=cand_url,
+        media_type=cand_type,
+        thumbnail_url=thumb_url,
+        duration_seconds=duration_seconds,
+        max_video_seconds=max_video_seconds,
+    )
+    return {
+        "media_url": final_url,
+        "media_type": final_type,
+        "thumbnail_url": final_thumb,
+        "duration_seconds": final_dur,
+    }
+
+
 def _parse_rss_or_atom(
     xml_text: str,
     source: SourceConfig,
     cutoff_dt: datetime,
     max_items: int = 4,
 ) -> List[NewsItem]:
-    """Parse RSS 2.0 or Atom XML and keep only items published within the cutoff window."""
+    """Parse RSS 2.0 or Atom XML, resolve <guid isPermaLink="true">, extract media, and sort newest-first."""
     if not xml_text or "<" not in xml_text:
         return []
     root = ET.fromstring(xml_text.strip())
@@ -353,21 +764,31 @@ def _parse_rss_or_atom(
             continue
 
         title = ""
-        link = source.url
+        link = ""
+        guid_permalink = ""
         summary = ""
         pub_raw: Optional[str] = None
 
         for child in elem:
             ctag = _local_tag(child.tag)
+            attrs = {k.lower(): v.strip() for k, v in child.attrib.items() if isinstance(v, str)}
             if ctag == "title" and child.text:
                 title = _strip_html(child.text, max_len=140)
             elif ctag == "link":
-                href = child.attrib.get("href")
-                if href:
-                    link = href.strip()
-                elif child.text and child.text.strip():
+                rel = attrs.get("rel", "").lower()
+                if rel == "enclosure":
+                    continue
+                href = attrs.get("href")
+                if href and not link:
+                    link = href
+                elif child.text and child.text.strip() and not link:
                     link = child.text.strip()
-            elif ctag in ("description", "summary", "content") and not summary:
+            elif ctag == "guid":
+                if attrs.get("ispermalink", "").lower() == "true" and child.text:
+                    cand_guid = child.text.strip()
+                    if _is_http_url(cand_guid) and not guid_permalink:
+                        guid_permalink = cand_guid
+            elif ctag in ("description", "summary", "content") and not summary and not attrs.get("url"):
                 summary = _strip_html("".join(child.itertext()), max_len=170)
             elif ctag in ("pubdate", "published", "updated", "date") and not pub_raw:
                 pub_raw = (child.text or "").strip()
@@ -378,21 +799,35 @@ def _parse_rss_or_atom(
         if pub_dt is not None and pub_dt < cutoff_dt:
             continue
 
+        resolved_url = link or guid_permalink or source.url
+        media_info = _extract_rss_entry_media(elem, resolved_url)
+        if not summary and media_info["description_hint"]:
+            summary = media_info["description_hint"]
+
         entries.append(
             NewsItem(
                 category=source.category,
                 source_name=source.name,
                 title=title,
-                url=link,
+                url=resolved_url,
                 summary=summary,
                 published_at=pub_dt,
                 is_snapshot=False,
+                media_url=media_info["media_url"],
+                media_type=media_info["media_type"],
+                thumbnail_url=media_info["thumbnail_url"],
+                duration_seconds=media_info["duration_seconds"],
             )
         )
-        if len(entries) >= max_items:
-            break
 
-    return entries
+    entries.sort(
+        key=lambda item: (
+            item.published_at is not None,
+            item.published_at.timestamp() if item.published_at is not None else 0.0,
+        ),
+        reverse=True,
+    )
+    return entries[:max_items]
 
 
 def _parse_hf_models_json(
@@ -705,6 +1140,148 @@ async def fetch_weekly_ai_news(
         total_sources=len(sources),
         ok_sources=ok_sources,
     )
+
+
+async def enrich_item_media(
+    item: NewsItem,
+    *,
+    url_fetcher: Optional[UrlFetcher] = None,
+    timeout_seconds: float = MEDIA_PAGE_TIMEOUT_SECONDS,
+) -> NewsItem:
+    """Step 2: when RSS lacks a usable media URL, HTTP GET the article page (5s timeout) for og/video/image meta."""
+    if item.media_url:
+        return item
+    if not _is_http_url(item.url):
+        return item
+
+    try:
+        if url_fetcher is not None:
+            status, body, _ = await url_fetcher(item.url, timeout_seconds)
+        else:
+            headers = {"User-Agent": DEFAULT_USER_AGENT, "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5"}
+            async with aiohttp.ClientSession(headers=headers) as session:
+                status, body, _ = await _aiohttp_get(session, item.url, timeout_seconds)
+        if not (200 <= status < 300 and body):
+            return item
+    except Exception as exc:
+        logger.warning(f"Media page fetch failed for {item.url}: {type(exc).__name__}: {exc}")
+        return item
+
+    page_media = extract_media_from_html(body, item.url)
+    merged_dur = item.duration_seconds if item.duration_seconds is not None else page_media["duration_seconds"]
+    merged_thumb = item.thumbnail_url or page_media["thumbnail_url"]
+    # Respect an RSS >180s video limit: only take page thumbnail, never override with og:video
+    rss_was_overlong = (
+        item.duration_seconds is not None and item.duration_seconds > MAX_VIDEO_DURATION_SECONDS
+    )
+    cand_url = merged_thumb if rss_was_overlong else page_media["media_url"]
+    cand_type = ("photo" if merged_thumb else None) if rss_was_overlong else page_media["media_type"]
+
+    final_url, final_type, final_thumb, final_dur = _finalize_media_fields(
+        article_url=item.url,
+        media_url=cand_url,
+        media_type=cand_type,
+        thumbnail_url=merged_thumb,
+        duration_seconds=merged_dur,
+    )
+    item.media_url = final_url
+    item.media_type = final_type
+    item.thumbnail_url = final_thumb
+    item.duration_seconds = final_dur
+    return item
+
+
+async def fetch_media_news_items(
+    *,
+    days: int = 7,
+    limit: int = 5,
+    feed_timeout_seconds: float = 10.0,
+    page_timeout_seconds: float = MEDIA_PAGE_TIMEOUT_SECONDS,
+    sources: Tuple[SourceConfig, ...] = MEDIA_NEWS_SOURCES,
+    url_fetcher: Optional[UrlFetcher] = None,
+    now_dt: Optional[datetime] = None,
+    enrich_media: bool = True,
+) -> List[NewsItem]:
+    """Fetch real AI news items from MEDIA_NEWS_SOURCES sorted newest-first and enrich missing media."""
+    report = await fetch_weekly_ai_news(
+        days=days,
+        timeout_seconds=feed_timeout_seconds,
+        sources=sources,
+        url_fetcher=url_fetcher,
+        now_dt=now_dt,
+    )
+    raw_items = [item for cat in report.categories for item in cat.items]
+    deduped: List[NewsItem] = []
+    seen_urls: set[str] = set()
+    for item in sorted(
+        raw_items,
+        key=lambda x: (
+            x.published_at is not None,
+            x.published_at.timestamp() if x.published_at is not None else 0.0,
+        ),
+        reverse=True,
+    ):
+        norm = _normalize_url(item.url)
+        if norm and norm in seen_urls:
+            continue
+        if norm:
+            seen_urls.add(norm)
+        deduped.append(item)
+        if len(deduped) >= max(0, limit):
+            break
+
+    if enrich_media and deduped:
+        if url_fetcher is not None:
+            await asyncio.gather(
+                *(enrich_item_media(it, url_fetcher=url_fetcher, timeout_seconds=page_timeout_seconds) for it in deduped)
+            )
+        else:
+            headers = {"User-Agent": DEFAULT_USER_AGENT, "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5"}
+            async with aiohttp.ClientSession(headers=headers) as session:
+                async def _page_get(u: str, t: float) -> Tuple[int, str, str]:
+                    return await _aiohttp_get(session, u, t)
+
+                await asyncio.gather(
+                    *(enrich_item_media(it, url_fetcher=_page_get, timeout_seconds=page_timeout_seconds) for it in deduped)
+                )
+
+    return deduped
+
+
+def format_real_news_post_html(item: NewsItem) -> str:
+    """Format a strictly grounded Telegram HTML post from a real NewsItem (zero fabricated facts)."""
+    if is_youtube_url(item.url):
+        icon = "▶️"
+    elif item.media_type == "video":
+        icon = "🎬"
+    elif item.media_type == "animation":
+        icon = "🎞"
+    else:
+        icon = "📰"
+
+    safe_title = html.escape(item.title)
+    safe_src = html.escape(item.source_name)
+    safe_url = html.escape(item.url, quote=True)
+    date_str = item.published_at.strftime("%Y-%m-%d") if item.published_at else "yangi"
+
+    lines = [f"{icon} <b><code>{safe_title}</code></b>"]
+    if item.summary:
+        lines.append(f"\n<code>{html.escape(item.summary)}</code>")
+
+    if is_youtube_url(item.url):
+        lines.append(
+            "\n" + to_new_uzbek_alphabet("Video YouTubeʼda joylangan: rasm va asl havola berildi.")
+        )
+    elif item.duration_seconds is not None and item.duration_seconds > MAX_VIDEO_DURATION_SECONDS:
+        lines.append(
+            "\n" + to_new_uzbek_alphabet(
+                f"Video davomiyligi {item.duration_seconds} soniya (3 daqiqadan uzun): rasm va asl havola berildi."
+            )
+        )
+
+    lines.append(f'\n🔗 {safe_src} ({date_str}) — <a href="{safe_url}">Manba</a>')
+    lines.append("\n#ai_news #ai_engineering")
+    return "\n".join(lines).strip()
 
 
 _TITLE_STOPWORDS = {
