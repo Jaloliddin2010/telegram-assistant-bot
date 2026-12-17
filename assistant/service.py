@@ -24,6 +24,7 @@ from assistant.gemini_client import (
     GeminiTimeout,
     make_gemini_client,
 )
+from assistant.html_formatter import to_new_uzbek_alphabet
 from assistant.language import detect_language
 from assistant.prompts import (
     SKIP_TOKEN,
@@ -138,6 +139,15 @@ def read_profile(path: Path) -> str:
         return re.sub(r"<!--.*?-->", "", content, flags=re.DOTALL).strip()
     except OSError:
         return ""
+
+
+def enforce_new_uzbek_post_processing(text: str, *, preserve_fenced_markdown: bool = True) -> str:
+    """Enforce New Uzbek Latin alphabet on Gemini outputs while keeping Russian Cyrillic intact."""
+    if not text:
+        return text
+    if detect_language(text) == "ru":
+        return text
+    return to_new_uzbek_alphabet(text, preserve_fenced_markdown=preserve_fenced_markdown)
 
 
 class Assistant:
@@ -264,7 +274,8 @@ class Assistant:
             channel_rules=rules,
             category=category,
         )
-        return await self.generator.generate(sys_p, usr_p)
+        raw = await self.generator.generate(sys_p, usr_p)
+        return to_new_uzbek_alphabet(raw)
 
     async def generate_special_channel_post(
         self,
@@ -282,7 +293,8 @@ class Assistant:
             target_date,
             channel_rules=rules,
         )
-        return await self.generator.generate(sys_p, usr_p)
+        raw = await self.generator.generate(sys_p, usr_p)
+        return to_new_uzbek_alphabet(raw)
 
     async def generate_weekly_digest(
         self,
@@ -298,7 +310,8 @@ class Assistant:
             news_context,
             channel_rules=rules,
         )
-        return await self.generator.generate(sys_p, usr_p)
+        raw = await self.generator.generate(sys_p, usr_p)
+        return to_new_uzbek_alphabet(raw)
 
     async def generate_channel_image_prompt(self, topic: str, post_text: str) -> str:
         """Generate an English Imagen 3 prompt matching the dark-mode poster template."""
@@ -324,7 +337,7 @@ class Assistant:
         reply = await self.generator.generate(sys_p, usr_p)
         if not reply or reply.strip() == SKIP_TOKEN:
             return None
-        return reply.strip()
+        return enforce_new_uzbek_post_processing(reply.strip(), preserve_fenced_markdown=True)
 
     def on_business_connection(self, connection: Any) -> None:
         """Handle business connection update."""
@@ -471,7 +484,10 @@ class Assistant:
             if not reply or reply.strip() == SKIP_TOKEN:
                 return self._record_outcome(Outcome.skipped)
 
-            clean_reply = reply.strip()
+            clean_reply = enforce_new_uzbek_post_processing(
+                reply.strip(),
+                preserve_fenced_markdown=True,
+            )
             preview = Preview(
                 connection_id=conn_id,
                 chat_id=chat_id,

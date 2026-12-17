@@ -35,12 +35,12 @@ async def test_preview_mode_does_not_send_and_appends_file(make_harness):
 
     # Preview sink was called
     assert len(harness.previews) == 1
-    assert harness.previews[0].reply == "Salom, yaxshimisiz!"
+    assert harness.previews[0].reply == "Salom, yaxşimisiz!"
 
     # Written to previews.jsonl
     previews_file = harness.data_dir / "previews.jsonl"
     assert previews_file.exists()
-    assert "Salom, yaxshimisiz!" in previews_file.read_text(encoding="utf-8")
+    assert "Salom, yaxşimisiz!" in previews_file.read_text(encoding="utf-8")
 
     # Unsent reply must NOT be in history
     history = harness.assistant.history.get("conn_1:1001")

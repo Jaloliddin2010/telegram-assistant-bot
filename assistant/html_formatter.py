@@ -200,14 +200,14 @@ def _transliterate_uzbek_segment(segment: str) -> str:
         segment = "".join(_CYRILLIC_TO_LATIN.get(ch, ch) for ch in segment)
 
     # 2. Convert o‘/g‘ (with any apostrophe/okina variant) -> ö / ğ
-    segment = re.sub(r"O[‘ʻ'’ʼ]", "Ö", segment)
-    segment = re.sub(r"o[‘ʻ'’ʼ]", "ö", segment)
-    segment = re.sub(r"G[‘ʻ'’ʼ]", "Ğ", segment)
-    segment = re.sub(r"g[‘ʻ'’ʼ]", "ğ", segment)
+    segment = re.sub(r"O[‘ʻ'’ʼʽ´′]+", "Ö", segment)
+    segment = re.sub(r"o[‘ʻ'’ʼʽ´′]+", "ö", segment)
+    segment = re.sub(r"G[‘ʻ'’ʼʽ´′]+", "Ğ", segment)
+    segment = re.sub(r"g[‘ʻ'’ʼʽ´′]+", "ğ", segment)
 
     # 3. Convert remaining word-internal apostrophes -> ʼ (\u02bc)
     segment = re.sub(
-        r"(?<=[A-Za-zÖöĞğŞşÇç])[‘ʻ'’](?=[A-Za-zÖöĞğŞşÇç])",
+        r"(?<=[A-Za-zÖöĞğŞşÇç])[‘ʻ'’ʽ´′](?=[A-Za-zÖöĞğŞşÇç])",
         "ʼ",
         segment,
     )
@@ -228,15 +228,22 @@ def _transliterate_uzbek_segment(segment: str) -> str:
     return re.sub(r"[A-Za-zÖöĞğŞşÇç]+", _convert_word, segment)
 
 
-def to_new_uzbek_alphabet(text: str) -> str:
-    """Convert Uzbek prose into the New Uzbek Latin alphabet while protecting code, HTML tags, URLs, and @/# handles."""
+def to_new_uzbek_alphabet(
+    text: str,
+    *,
+    preserve_fenced_markdown: bool = False,
+) -> str:
+    """Convert Uzbek prose into the New Uzbek Latin alphabet while protecting code, HTML tags, URLs, @/# handles, and /commands."""
     if not text:
         return ""
 
-    # Protect <pre>...</pre> and fenced ```...``` blocks first
-    protected, code_blocks = _extract_code_blocks(text, include_fenced_markdown=True)
+    # Protect <pre>...</pre> (and convert fenced ```...``` to HTML unless caller asks to keep raw markdown)
+    protected, code_blocks = _extract_code_blocks(
+        text,
+        include_fenced_markdown=(not preserve_fenced_markdown),
+    )
 
-    # Protect inline <code>...</code>, `...`, HTML tags, URLs, @mentions, #hashtags
+    # Protect fenced markdown (when preserved), inline <code>...</code>, `...`, HTML tags, URLs, @mentions, #hashtags, /commands
     spans: List[str] = []
 
     def _stash(match: re.Match[str]) -> str:
@@ -244,16 +251,19 @@ def to_new_uzbek_alphabet(text: str) -> str:
         spans.append(match.group(0))
         return f"@@TG_PROTECT_{idx}@@"
 
+    fenced_part = r"|```[\s\S]*?```" if preserve_fenced_markdown else ""
     protect_re = re.compile(
         r"@@TG_CODE_BLOCK_\d+@@"
-        r"|<code(?:\s+[^>]*)?>.*?</code>"
+        + fenced_part
+        + r"|<code(?:\s+[^>]*)?>.*?</code>"
         r"|`[^`\n]+`"
         r"|<[^>]+>"
         r"|https?://[^\s<>\"']+"
         r"|github\.com/[^\s<>\"']+"
         r"|t\.me/[^\s<>\"']+"
         r"|@[A-Za-z0-9_]+"
-        r"|#[A-Za-z0-9_]+",
+        r"|#[A-Za-z0-9_]+"
+        r"|(?<![A-Za-z0-9_/:])/[A-Za-z][A-Za-z0-9_]*",
         re.DOTALL | re.IGNORECASE,
     )
     masked = protect_re.sub(_stash, protected)
@@ -276,8 +286,13 @@ def check_new_uzbek_alphabet_issues(text: str) -> List[str]:
     """Inspect Uzbek prose for forbidden Cyrillic, legacy o‘/g‘/sh/ch, or ASCII internal apostrophes."""
     issues: List[str] = []
     prose = _strip_code_blocks(text or "")
+    prose = re.sub(r"`[^`\n]+`", "", prose)
     prose = re.sub(r"<[^>]+>", "", prose)
-    prose = re.sub(r"https?://\S+|github\.com/\S+|t\.me/\S+|@[A-Za-z0-9_]+|#[A-Za-z0-9_]+", "", prose)
+    prose = re.sub(
+        r"https?://\S+|github\.com/\S+|t\.me/\S+|@[A-Za-z0-9_]+|#[A-Za-z0-9_]+|(?<![A-Za-z0-9_/:])/[A-Za-z][A-Za-z0-9_]*",
+        "",
+        prose,
+    )
 
     if re.search(r"[\u0400-\u04FF]", prose):
         issues.append("Matnda kirill harflari topildi")

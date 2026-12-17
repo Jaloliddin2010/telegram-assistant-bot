@@ -31,6 +31,7 @@ from assistant.handlers import (
     build_router,
 )
 from assistant.language import detect_language
+from assistant.service import enforce_new_uzbek_post_processing
 from assistant.prompts import build_system_prompt, build_user_prompt
 from assistant.scheduler import DailyChannelScheduler
 from assistant.service import build_assistant, read_profile
@@ -99,7 +100,10 @@ async def try_message(settings: Settings, message_text: str) -> int:
     print(f"Generating reply with model {settings.gemini_model}...")
 
     try:
-        reply = await client.generate(system_prompt, user_prompt)
+        reply = enforce_new_uzbek_post_processing(
+            await client.generate(system_prompt, user_prompt),
+            preserve_fenced_markdown=True,
+        )
         print(f"\n--- Generated Reply ---")
         print(reply)
         print("-----------------------")
