@@ -32,6 +32,7 @@ from assistant.prompts import (
     build_channel_post_prompt,
     build_comment_reply_prompt,
     build_image_prompt_for_topic,
+    build_instagram_prompt,
     build_special_channel_post_prompt,
     build_system_prompt,
     build_user_prompt,
@@ -321,6 +322,14 @@ class Assistant:
         )
         raw = await self.generator.generate(sys_p, usr_p)
         return to_new_uzbek_alphabet(raw)
+
+    async def generate_instagram_content(self, source_text: str) -> str:
+        """Convert a topic or Telegram post into Instagram Reels/Carousel/Caption content."""
+        profile = read_profile(self.settings.profile_path)
+        rules = self.read_channel_rules()
+        sys_p, usr_p = build_instagram_prompt(profile, source_text, channel_rules=rules)
+        raw = await self.generator.generate(sys_p, usr_p)
+        return to_new_uzbek_alphabet(raw or "", preserve_fenced_markdown=True)
 
     async def generate_channel_image_prompt(self, topic: str, post_text: str) -> str:
         """Generate an English Imagen 3 prompt matching the dark-mode poster template."""
@@ -658,6 +667,8 @@ class Assistant:
             "/setchannel <@kanal> - Kanalni ulash\n"
             "/post <mavzu> - Kanalga post chiqarish\n"
             "/preview_post <mavzu> - Postni ko'rib chiqib chiqarish\n"
+            "/to_ig <mavzu/matn> - Postni @jumanazarov.coder Instagram kontentiga ötkaziş\n"
+            "/stats - Oxirgi 7 kunlik kanal statistikasi va obunaçi ösişi\n"
             "/setleads <on/off> - CRM xabarlarini yoqish/o'chirish\n"
             "/comments <on/off> - Izohlarga javobni yoqish/o'chirish\n\n"
             "💡 Eslatmalar:\n"

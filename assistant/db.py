@@ -7,7 +7,9 @@ preserving queue progress (e.g. #01-#16 published, resuming cleanly from #17).
 
 from __future__ import annotations
 
+import re
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1345,6 +1347,14 @@ class ContentQueueDB:
                     created_at TEXT DEFAULT CURRENT_TIMESTAMP
                 );
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS channel_stats (
+                    stat_date TEXT PRIMARY KEY,
+                    channel_id TEXT,
+                    subscriber_count INTEGER NOT NULL,
+                    recorded_at TEXT NOT NULL
+                );
+            """)
             # Non-destructive upgrade for pre-existing channel_polls tables
             cp_cols = {
                 row[1]
@@ -2148,6 +2158,251 @@ class ContentQueueDB:
         with closing(self._get_connection()) as conn:
             rows = conn.execute("SELECT * FROM repo_spotlights ORDER BY id ASC").fetchall()
             return [dict(r) for r in rows]
+
+    # --- Channel Subscriber Snapshots & Weekly Statistics ---
+
+    def record_subscriber_snapshot(
+        self,
+        channel_id: str,
+        subscriber_count: int,
+        *,
+        stat_date: Optional[str] = None,
+        recorded_at: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Upsert a daily subscriber snapshot and compute delta vs latest earlier date."""
+        tz = timezone(timedelta(hours=5))
+        now_uz = datetime.now(tz)
+        target_date = stat_date or now_uz.strftime("%Y-%m-%d")
+        rec_at = recorded_at or now_uz.strftime("%Y-%m-%d %H:%M:%S")
+        count = max(0, int(subscriber_count))
+        chan = str(channel_id or "").strip()
+
+        with closing(self._get_connection()) as conn:
+            if chan:
+                prev_row = conn.execute(
+                    """
+                    SELECT stat_date, subscriber_count, recorded_at
+                    FROM channel_stats
+                    WHERE stat_date < ? AND channel_id = ?
+                    ORDER BY stat_date DESC
+                    LIMIT 1
+                    """,
+                    (target_date, chan),
+                ).fetchone()
+            else:
+                prev_row = conn.execute(
+                    """
+                    SELECT stat_date, subscriber_count, recorded_at
+                    FROM channel_stats
+                    WHERE stat_date < ?
+                    ORDER BY stat_date DESC
+                    LIMIT 1
+                    """,
+                    (target_date,),
+                ).fetchone()
+
+            conn.execute(
+                """
+                INSERT INTO channel_stats (stat_date, channel_id, subscriber_count, recorded_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(stat_date) DO UPDATE SET
+                    channel_id = excluded.channel_id,
+                    subscriber_count = excluded.subscriber_count,
+                    recorded_at = excluded.recorded_at
+                """,
+                (target_date, chan, count, rec_at),
+            )
+            conn.commit()
+
+        prev_count = int(prev_row["subscriber_count"]) if prev_row else None
+        prev_date = str(prev_row["stat_date"]) if prev_row else None
+        delta = (count - prev_count) if prev_count is not None else None
+        return {
+            "stat_date": target_date,
+            "channel_id": chan,
+            "subscriber_count": count,
+            "previous_count": prev_count,
+            "previous_date": prev_date,
+            "delta": delta,
+            "recorded_at": rec_at,
+        }
+
+    def get_latest_subscriber_snapshot(
+        self, channel_id: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Return the latest recorded daily subscriber snapshot, if any."""
+        with closing(self._get_connection()) as conn:
+            tables = {
+                row[0]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table';").fetchall()
+            }
+            if "channel_stats" not in tables:
+                return None
+            if channel_id:
+                row = conn.execute(
+                    """
+                    SELECT stat_date, channel_id, subscriber_count, recorded_at
+                    FROM channel_stats
+                    WHERE channel_id = ?
+                    ORDER BY stat_date DESC
+                    LIMIT 1
+                    """,
+                    (str(channel_id).strip(),),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT stat_date, channel_id, subscriber_count, recorded_at
+                    FROM channel_stats
+                    ORDER BY stat_date DESC
+                    LIMIT 1
+                    """
+                ).fetchone()
+            return dict(row) if row else None
+
+    def get_weekly_stats(
+        self,
+        *,
+        days: int = 7,
+        now_dt: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        """Compute last-N-days and overall publishing stats plus top topics/tags."""
+        tz = timezone(timedelta(hours=5))
+        if now_dt is None:
+            now_uz = datetime.now(tz)
+        elif now_dt.tzinfo is None:
+            now_uz = now_dt.replace(tzinfo=tz)
+        else:
+            now_uz = now_dt.astimezone(tz)
+        cutoff_str = (now_uz - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+
+        cq_7d = cq_total = 0
+        sp_7d = sp_total = 0
+        wd_7d = wd_total = 0
+        wdi_7d = wdi_total = 0
+        cp_7d = cp_total = 0
+        cp_quiz_7d = cp_regular_7d = 0
+        rs_7d = rs_total = 0
+
+        tags_7d: Counter[str] = Counter()
+        tags_all: Counter[str] = Counter()
+
+        def _extract_tags(text: str) -> List[str]:
+            return [m.lower() for m in re.findall(r"#[a-zA-Z][a-zA-Z0-9_]*", text or "")]
+
+        with closing(self._get_connection()) as conn:
+            tables = {
+                row[0]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table';").fetchall()
+            }
+
+            if "content_queue" in tables:
+                for row in conn.execute(
+                    "SELECT category, published_at FROM content_queue WHERE status = 'published'"
+                ).fetchall():
+                    cq_total += 1
+                    pub = str(row["published_at"] or "")
+                    cats = _extract_tags(str(row["category"] or ""))
+                    for t in cats:
+                        tags_all[t] += 1
+                    if pub and pub >= cutoff_str:
+                        cq_7d += 1
+                        for t in cats:
+                            tags_7d[t] += 1
+
+            if "scheduled_special_posts" in tables:
+                for row in conn.execute(
+                    "SELECT post_type, sent_at FROM scheduled_special_posts WHERE is_sent = 1"
+                ).fetchall():
+                    sp_total += 1
+                    sent = str(row["sent_at"] or "")
+                    p_type = str(row["post_type"] or "").strip().lower()
+                    tag = f"#{p_type}" if p_type else ""
+                    if tag:
+                        tags_all[tag] += 1
+                    if sent and sent >= cutoff_str:
+                        sp_7d += 1
+                        if tag:
+                            tags_7d[tag] += 1
+
+            if "weekly_digests" in tables:
+                for row in conn.execute(
+                    "SELECT published_at FROM weekly_digests WHERE status = 'published'"
+                ).fetchall():
+                    wd_total += 1
+                    tags_all["#ai_digest"] += 1
+                    pub = str(row["published_at"] or "")
+                    if pub and pub >= cutoff_str:
+                        wd_7d += 1
+                        tags_7d["#ai_digest"] += 1
+
+            if "weekly_digest_items" in tables:
+                row_all = conn.execute("SELECT COUNT(*) FROM weekly_digest_items").fetchone()
+                wdi_total = int(row_all[0]) if row_all else 0
+                row_7 = conn.execute(
+                    "SELECT COUNT(*) FROM weekly_digest_items WHERE published_at >= ?",
+                    (cutoff_str,),
+                ).fetchone()
+                wdi_7d = int(row_7[0]) if row_7 else 0
+
+            if "channel_polls" in tables:
+                for row in conn.execute(
+                    "SELECT poll_type, sent_at FROM channel_polls"
+                ).fetchall():
+                    cp_total += 1
+                    p_type = str(row["poll_type"] or "").strip().lower()
+                    tag = "#quiz" if p_type == "quiz" else "#poll"
+                    tags_all[tag] += 1
+                    sent = str(row["sent_at"] or "")
+                    if sent and sent >= cutoff_str:
+                        cp_7d += 1
+                        tags_7d[tag] += 1
+                        if p_type == "quiz":
+                            cp_quiz_7d += 1
+                        else:
+                            cp_regular_7d += 1
+
+            if "repo_spotlights" in tables:
+                for row in conn.execute(
+                    "SELECT sent_at FROM repo_spotlights"
+                ).fetchall():
+                    rs_total += 1
+                    tags_all["#github"] += 1
+                    sent = str(row["sent_at"] or "")
+                    if sent and sent >= cutoff_str:
+                        rs_7d += 1
+                        tags_7d["#github"] += 1
+
+        if tags_7d:
+            top_tags = sorted(tags_7d.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+            top_tags_scope = "7d"
+        else:
+            top_tags = sorted(tags_all.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+            top_tags_scope = "all"
+
+        return {
+            "days": days,
+            "cutoff": cutoff_str,
+            "cq_7d": cq_7d,
+            "cq_total": cq_total,
+            "sp_7d": sp_7d,
+            "sp_total": sp_total,
+            "posts_7d": cq_7d + sp_7d,
+            "posts_total": cq_total + sp_total,
+            "digests_7d": wd_7d,
+            "digests_total": wd_total,
+            "digest_items_7d": wdi_7d,
+            "digest_items_total": wdi_total,
+            "cp_7d": cp_7d,
+            "cp_total": cp_total,
+            "cp_quiz_7d": cp_quiz_7d,
+            "cp_regular_7d": cp_regular_7d,
+            "rs_7d": rs_7d,
+            "rs_total": rs_total,
+            "top_tags": top_tags,
+            "top_tags_scope": top_tags_scope,
+            "subscriber_snapshot": self.get_latest_subscriber_snapshot(),
+        }
 
     def get_backup_stats(self) -> Dict[str, int]:
         """Return queue and special schedule counts from the active database."""

@@ -278,3 +278,51 @@ Rules:
 """
     user_prompt = f"Post matni/mavzusi:\n{post_context[:800]}\n\nFoydalanuvchi ({commenter_name}) izohi:\n{comment_text}"
     return system_prompt, user_prompt
+
+
+def build_instagram_prompt(
+    profile: str,
+    source_text: str,
+    channel_rules: str = "",
+) -> tuple[str, str]:
+    """Build prompts converting a topic or Telegram post into Instagram content for @jumanazarov.coder."""
+    sanitized_rules = sanitize_tag(channel_rules) if channel_rules else sanitize_tag(profile)
+    sanitized_source = sanitize_tag(source_text).strip()
+
+    system_prompt = f"""Sen @jumanazarov.coder Instagram sahifasi ("JUMANAZAROV | AI ENGINEERING") uçun amaliy kontent tayyorlovçi AI muharrirsan.
+
+<channel_guidelines>
+{sanitized_rules}
+</channel_guidelines>
+
+1. {STYLE_AND_ALPHABET_RULES}
+
+2. VAZIFA VA QATʼIY 3 QISMLI FORMAT (FAQAT Telegram HTML teglari: `<b>`, `<i>`, `<code>`; xom Markdown `**`, `__`, `` ` `` işlatma):
+
+🎬 <b>Reels ssenariysi (15–30 soniya)</b>
+• <b>Hook:</b> Diqqatni tortadigan 1 ta qisqa kiriş gapi.
+• <b>Asosiy nuqtalar:</b> 2–3 ta qisqa va aniq amaliy fikr.
+• <b>CTA:</b> "Töliq kod va manbalar Telegram kanalda."
+
+🗂 <b>Carousel rejasi (4 slayd)</b>
+• <b>Slayd 1:</b> Qisqa sarlavha + 1 gaplik matn.
+• <b>Slayd 2:</b> Qisqa sarlavha + 1–2 gaplik matn.
+• <b>Slayd 3:</b> Qisqa sarlavha + 1–2 gaplik matn.
+• <b>Slayd 4:</b> Qisqa sarlavha + yakuniy harakatga çaqiriq (Telegram kanalga yönaaltiriş).
+
+✍️ <b>Instagram caption</b>
+• 2–3 qisqa gapdan iborat amaliy izoh + oxirida `#ai_engineering #python #build_in_public` heşteglari.
+
+3. HAQQONIYLIK VA FORMAT QOIDALARI:
+- Uydirma şaxsiy tajriba, börttirilgan raqamlar va marketing şov-şuvi yozma.
+- Oddiy `<`, `>`, `&` belgilarini `&lt;`, `&gt;`, `&amp;` qilib escape qil.
+- Har bir oçilgan HTML tegni töğri yop.
+- Javobni FAQAT tayyor Telegram HTML matni sifatida qaytar; ortiqça kiriş sözi yoki izoh qöşma."""
+
+    user_prompt = (
+        f"<source_content>\n{sanitized_source[:3000]}\n</source_content>\n\n"
+        f"Yuqoridagi mavzu yoki post matnini @jumanazarov.coder Instagram sahifasi uçun "
+        f"Reels ssenariysi (15–30 soniya), 4 slaydli Carousel rejasi va qisqa caption "
+        f"(#ai_engineering #python #build_in_public) körinişida tayyorlab ber."
+    )
+    return system_prompt, user_prompt

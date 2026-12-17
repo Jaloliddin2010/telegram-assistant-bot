@@ -27,6 +27,11 @@ from assistant.db import ContentQueueDB
 from assistant.html_formatter import (
     DIGEST_RECOMMENDED_MAX_CHARS,
     TELEGRAM_MESSAGE_LIMIT,
+    balance_html_tags,
+    escape_stray_angle_brackets,
+    normalize_whitespace,
+    sanitize_markdown_to_html,
+    to_new_uzbek_alphabet,
     validate_and_format_html,
     validate_special_post_html,
     validate_unified_brand_post,
@@ -86,6 +91,29 @@ async def send_photo_to_channel(
         logger.warning(f"HTML parse mode failed for channel photo ({e_html}), retrying plain text...")
         photo2 = BufferedInputFile(photo_bytes, filename="poster.jpg")
         return await bot.send_photo(chat_id=target, photo=photo2, caption=caption)
+
+
+def _format_ig_html(raw: str) -> str:
+    """Sanitize Instagram output to safe Telegram HTML in New Uzbek Latin without channel footer."""
+    converted = sanitize_markdown_to_html(raw or "")
+    converted = to_new_uzbek_alphabet(converted, preserve_fenced_markdown=True)
+    escaped = escape_stray_angle_brackets(converted)
+    balanced = balance_html_tags(escaped)
+    cleaned = normalize_whitespace(balanced)
+    if len(cleaned) > TELEGRAM_MESSAGE_LIMIT:
+        cleaned = cleaned[: TELEGRAM_MESSAGE_LIMIT - 3].rstrip() + "..."
+        cleaned = balance_html_tags(cleaned)
+    return cleaned
+
+
+def _format_subscriber_delta(delta: int | None) -> str:
+    if delta is None:
+        return "birinçi snapshot saqlandi"
+    if delta > 0:
+        return f"+{delta}"
+    if delta < 0:
+        return f"{delta}"
+    return "0 (özgariş yöq)"
 
 
 def build_router(
@@ -176,6 +204,8 @@ def build_router(
             f"• <code>/import_db</code> — .db fayldan bazani tiklash\n"
             f"• <code>/setchannel &lt;@kanal&gt;</code> — Kanalni ulash\n"
             f"• <code>/preview_post &lt;mavzu&gt;</code> — Bir martalik mavzuni ko'rib chiqish\n"
+            f"• <code>/to_ig &lt;mavzu/matn&gt;</code> — @jumanazarov.coder uçun Instagram kontenti\n"
+            f"• <code>/stats</code> — Oxirgi 7 kunlik statistika va obunaçi ösişi\n"
             f"• <code>/setleads &lt;on/off&gt;</code> — CRM bildirishnomalarini boshqarish",
             parse_mode="HTML",
         )
@@ -1256,6 +1286,125 @@ def build_router(
         sched = _active_scheduler(bot)
         ok, msg, _ = await sched.publish_next_repo_spotlight(dry_run=False, use_github_api=True)
         await message.answer(msg if ok else f"⚠️ {msg}")
+
+    # 4f-2. Instagram Content Converter (/to_ig) & Weekly Statistics (/stats) — Owner Only
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("to_ig"))
+    async def cmd_to_ig(message: Message) -> None:
+        parts = (message.text or "").split(maxsplit=1)
+        source_text = parts[1].strip() if len(parts) > 1 else ""
+        if not source_text and message.reply_to_message:
+            source_text = (
+                message.reply_to_message.text
+                or message.reply_to_message.caption
+                or ""
+            ).strip()
+
+        if not source_text:
+            await message.answer(
+                to_new_uzbek_alphabet(
+                    "📸 <b>Instagram kontent konverteri (@jumanazarov.coder)</b>\n\n"
+                    "Foydalaniş:\n"
+                    "• <code>/to_ig &lt;mavzu yoki post matni&gt;</code>\n"
+                    "• Yoki mavjud postga <b>reply</b> qilib <code>/to_ig</code> yuboring."
+                ),
+                parse_mode="HTML",
+            )
+            return
+
+        wait_msg = await message.answer(
+            to_new_uzbek_alphabet("⏳ <i>@jumanazarov.coder uçun Instagram kontent tayyorlanmoqda...</i>"),
+            parse_mode="HTML",
+        )
+        preview_opts = LinkPreviewOptions(is_disabled=True)
+        try:
+            raw_ig = await assistant.generate_instagram_content(source_text)
+            formatted_ig = _format_ig_html(raw_ig)
+            if not formatted_ig:
+                raise ValueError("Gemini böş javob qaytardi.")
+            try:
+                await wait_msg.edit_text(
+                    formatted_ig,
+                    parse_mode="HTML",
+                    link_preview_options=preview_opts,
+                )
+            except Exception as e_html:
+                logger.warning(f"HTML edit failed for /to_ig ({e_html}), retrying plain text...")
+                try:
+                    await wait_msg.delete()
+                except Exception:
+                    pass
+                await message.answer(
+                    formatted_ig,
+                    parse_mode=None,
+                    link_preview_options=preview_opts,
+                )
+        except Exception as exc:
+            err_safe = html.escape(str(exc)[:250])
+            err_text = to_new_uzbek_alphabet(
+                f"❌ <b>Instagram kontent yaratishda xatolik:</b> <code>{err_safe}</code>"
+            )
+            try:
+                await wait_msg.edit_text(err_text, parse_mode="HTML")
+            except Exception:
+                await message.answer(err_text, parse_mode="HTML")
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("stats"))
+    async def cmd_stats(message: Message, bot: Any) -> None:
+        stats = db.get_weekly_stats(days=7)
+        chan = assistant.channel_store.channel_id
+        sub_line = "Kanal ulanmagan (<code>/setchannel</code> orqali ulang)"
+
+        if chan:
+            try:
+                member_count = await bot.get_chat_member_count(chat_id=parse_target_chat(chan))
+                snap = db.record_subscriber_snapshot(str(chan), int(member_count))
+                delta_str = _format_subscriber_delta(snap["delta"])
+                if snap["previous_date"]:
+                    sub_line = (
+                        f"<b>{snap['subscriber_count']}</b> ta "
+                        f"(<code>{delta_str}</code>, {snap['previous_date']} ga nisbatan)"
+                    )
+                else:
+                    sub_line = f"<b>{snap['subscriber_count']}</b> ta ({delta_str})"
+            except Exception as exc:
+                logger.warning(f"Could not fetch subscriber count for {chan}: {exc}")
+                last_snap = db.get_latest_subscriber_snapshot(str(chan))
+                if last_snap:
+                    sub_line = (
+                        f"Hozirça olib bölmadi (oxirgi saqlangan: "
+                        f"<b>{last_snap['subscriber_count']}</b> ta, {last_snap['stat_date']})"
+                    )
+                else:
+                    sub_line = "Hozirça olib bölmadi (botda kanal ruxsatini tekşiring)"
+
+        top_tags = stats["top_tags"]
+        if top_tags:
+            scope_label = "oxirgi 7 kun" if stats["top_tags_scope"] == "7d" else "umumiy"
+            tags_lines = "\n".join(
+                f"• <code>{html.escape(tag)}</code> — <b>{cnt}</b> marta"
+                for tag, cnt in top_tags
+            )
+            tags_block = f"🏷 <b>Eng köp işlatilgan mavzular/teglar ({scope_label}):</b>\n{tags_lines}"
+        else:
+            tags_block = "🏷 <b>Eng köp işlatilgan mavzular/teglar:</b> Hozirça malumot yöq"
+
+        report_html = to_new_uzbek_alphabet(
+            f"📊 <b>Haftalik Kanal Statistikasi (oxirgi 7 kun)</b>\n\n"
+            f"📝 <b>Postlar (20:00 + 23:00):</b> <b>{stats['posts_7d']}</b> ta (umumiy: <b>{stats['posts_total']}</b>)\n"
+            f"• 20:00 kunlik: <code>{stats['cq_7d']}</code> / <code>{stats['cq_total']}</code>\n"
+            f"• 23:00 maxsus: <code>{stats['sp_7d']}</code> / <code>{stats['sp_total']}</code>\n\n"
+            f"📰 <b>AI Dayjestlar:</b> <b>{stats['digests_7d']}</b> ta (umumiy: <b>{stats['digests_total']}</b>)\n"
+            f"• Saralangan yangiliklar: <code>{stats['digest_items_7d']}</code> / <code>{stats['digest_items_total']}</code>\n\n"
+            f"📦 <b>GitHub topilmalari:</b> <b>{stats['rs_7d']}</b> ta (umumiy: <b>{stats['rs_total']}</b>)\n"
+            f"🧩 <b>Poll / Quiz:</b> <b>{stats['cp_7d']}</b> ta (umumiy: <b>{stats['cp_total']}</b>)\n\n"
+            f"{tags_block}\n\n"
+            f"👥 <b>Kanal obunaçilari:</b> {sub_line}"
+        )
+        await message.answer(
+            report_html,
+            parse_mode="HTML",
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
 
     # 4g. Telegram Poll Vote Tracking Update Handler
     @router.poll()
