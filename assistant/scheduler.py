@@ -146,6 +146,7 @@ class DailyChannelScheduler:
         self.scheduler = AsyncIOScheduler(timezone=TIMEZONE_NAME)
         self._is_running = False
         self._sent_media_urls_mem: set[str] = set()
+        self._last_media_source_mem: Optional[str] = None
 
     def _resolve_special_channel(self) -> Any:
         chan = getattr(getattr(self.assistant, "channel_store", None), "channel_id", None)
@@ -1068,6 +1069,11 @@ class DailyChannelScheduler:
             seen_urls: set[str] = set(self._sent_media_urls_mem)
             if hasattr(self.db, "get_sent_media_news_urls"):
                 seen_urls |= self.db.get_sent_media_news_urls()
+            last_source: Optional[str] = self._last_media_source_mem
+            if hasattr(self.db, "get_last_sent_media_news_source"):
+                db_last_source = self.db.get_last_sent_media_news_source()
+                if db_last_source:
+                    last_source = db_last_source
 
             items = await fetch_media_news_items(
                 days=days,
@@ -1075,6 +1081,7 @@ class DailyChannelScheduler:
                 url_fetcher=url_fetcher,
                 enrich_media=True,
                 exclude_urls=seen_urls,
+                last_source_name=last_source,
             )
             if not items:
                 msg = "Yangi (hali yuborilmagan) real media yangilik topilmadi."
@@ -1107,6 +1114,7 @@ class DailyChannelScheduler:
             )
             if norm_u:
                 self._sent_media_urls_mem.add(norm_u)
+            self._last_media_source_mem = item.source_name
             if hasattr(self.db, "record_sent_media_news"):
                 self.db.record_sent_media_news(
                     url=item.url,

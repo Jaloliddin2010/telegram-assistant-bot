@@ -2456,6 +2456,20 @@ class ContentQueueDB:
             rows = conn.execute("SELECT normalized_url FROM sent_media_news").fetchall()
             return {str(r[0]) for r in rows if r[0]}
 
+    def get_last_sent_media_news_source(self) -> Optional[str]:
+        """Return source_name of the most recently published media news item."""
+        with closing(self._get_connection()) as conn:
+            tables = {
+                row[0]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table';").fetchall()
+            }
+            if "sent_media_news" not in tables:
+                return None
+            row = conn.execute(
+                "SELECT source_name FROM sent_media_news ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            return str(row[0]).strip() if row and row[0] else None
+
     def is_media_news_sent(self, url: str) -> bool:
         """Return True if normalized news URL has already been sent."""
         norm = self.normalize_media_news_url(url)

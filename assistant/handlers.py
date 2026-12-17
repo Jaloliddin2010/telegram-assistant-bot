@@ -37,7 +37,7 @@ from assistant.html_formatter import (
     validate_unified_brand_post,
 )
 from assistant.media_sender import send_news_media_post
-from assistant.news_fetcher import fetch_media_news_items, prepare_real_news_post_html
+from assistant.news_fetcher import _normalize_url, fetch_media_news_items, prepare_real_news_post_html
 from assistant.polls import format_poll_preview_html, format_poll_results_html
 from assistant.scheduler import DailyChannelScheduler, build_special_hitl_keyboard
 from assistant.service import Assistant
@@ -126,6 +126,8 @@ def build_router(
     router = Router()
     owner_id = assistant.settings.owner_id
     db = queue_db or (scheduler.db if scheduler else ContentQueueDB())
+    preview_media_seen_urls: set[str] = set()
+    preview_media_last_source: str | None = None
 
     # 1. Business Connection Update
     @router.business_connection()
@@ -1292,6 +1294,7 @@ def build_router(
 
     @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("news_media"))
     async def cmd_news_media(message: Message, bot: Any) -> None:
+        nonlocal preview_media_last_source
         parts = (message.text or "").split(maxsplit=1)
         arg = parts[1].strip().lower() if len(parts) > 1 else ""
         publish_to_channel = arg in ("send", "publish", "channel")
@@ -1309,8 +1312,41 @@ def build_router(
             parse_mode="HTML",
         )
         try:
-            seen_urls = db.get_sent_media_news_urls() if publish_to_channel and hasattr(db, "get_sent_media_news_urls") else set()
-            items = await fetch_media_news_items(days=7, limit=1, enrich_media=True, exclude_urls=seen_urls)
+            sent_urls = db.get_sent_media_news_urls() if hasattr(db, "get_sent_media_news_urls") else set()
+            last_db_source = (
+                db.get_last_sent_media_news_source()
+                if hasattr(db, "get_last_sent_media_news_source")
+                else None
+            )
+
+            if publish_to_channel:
+                items = await fetch_media_news_items(
+                    days=7,
+                    limit=1,
+                    enrich_media=True,
+                    exclude_urls=sent_urls,
+                    last_source_name=last_db_source,
+                )
+            else:
+                active_exclude = sent_urls | preview_media_seen_urls
+                active_last_source = preview_media_last_source or last_db_source
+                items = await fetch_media_news_items(
+                    days=7,
+                    limit=1,
+                    enrich_media=True,
+                    exclude_urls=active_exclude,
+                    last_source_name=active_last_source,
+                )
+                if not items and preview_media_seen_urls:
+                    preview_media_seen_urls.clear()
+                    items = await fetch_media_news_items(
+                        days=7,
+                        limit=1,
+                        enrich_media=True,
+                        exclude_urls=sent_urls,
+                        last_source_name=active_last_source,
+                    )
+
             if not items:
                 await wait_msg.edit_text(
                     to_new_uzbek_alphabet("⚠️ Oxirgi 7 kunda real RSS manbalardan yangi yangilik topilmadi."),
@@ -1330,15 +1366,28 @@ def build_router(
                 duration_seconds=item.duration_seconds,
                 article_url=item.url,
             )
-            if publish_to_channel and hasattr(db, "record_sent_media_news"):
-                db.record_sent_media_news(
-                    url=item.url,
-                    title=item.title,
-                    source_name=item.source_name,
-                    media_type=sent_kind,
-                    channel_id=str(target_chat),
-                    message_id=getattr(sent_msg, "message_id", None),
-                )
+            norm_u = (
+                db.normalize_media_news_url(item.url)
+                if hasattr(db, "normalize_media_news_url")
+                else _normalize_url(item.url)
+            )
+            if publish_to_channel:
+                if hasattr(db, "record_sent_media_news"):
+                    db.record_sent_media_news(
+                        url=item.url,
+                        title=item.title,
+                        source_name=item.source_name,
+                        media_type=sent_kind,
+                        channel_id=str(target_chat),
+                        message_id=getattr(sent_msg, "message_id", None),
+                    )
+                if norm_u:
+                    preview_media_seen_urls.discard(norm_u)
+                preview_media_last_source = item.source_name
+            else:
+                if norm_u:
+                    preview_media_seen_urls.add(norm_u)
+                preview_media_last_source = item.source_name
             dest_label = "kanalga yuborildi" if publish_to_channel else "preview yuborildi"
             await wait_msg.edit_text(
                 to_new_uzbek_alphabet(

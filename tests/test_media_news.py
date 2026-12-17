@@ -674,3 +674,192 @@ async def test_global_it_feeds_spot_uz_filtering_boundaries_and_ru_translation()
     assert '<a href="https://www.spot.uz/ru/2026/12/18/it-startup/">Manba</a>' in html_spot
     assert check_new_uzbek_alphabet_issues(html_spot) == []
 
+
+@pytest.mark.asyncio
+async def test_news_media_preview_skips_sent_urls_rotates_source_and_advances_cursor(tmp_path: Path):
+    profile = tmp_path / "profile.md"
+    profile.write_text("Jaloliddin\n", encoding="utf-8")
+    db = ContentQueueDB(tmp_path / "preview_cursor.db")
+    # Mark Verge #1 as ALREADY sent (so DB last source = 'The Verge AI' and Verge #1 must be excluded!)
+    db.record_sent_media_news(
+        url="https://www.theverge.com/ai/verge-already-sent",
+        title="Already Sent Verge Story",
+        source_name="The Verge AI",
+        media_type="photo",
+    )
+
+    settings = Settings(
+        owner_id=123456,
+        bot_token="123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
+        gemini_api_key="fake",
+        data_dir=tmp_path / "data",
+        profile_path=profile,
+        channel_id="@Jumanazarov_Coder",
+    )
+    session = _MountedMediaSession()
+    bot = Bot(token=settings.bot_token, session=session)
+    assistant = Assistant(settings, FakeGenerator(responses=[
+        '{"title": "TechCrunch xabari", "summary": "Qisqa 1."}',
+        '{"title": "Verge ikkinchi xabar", "summary": "Qisqa 2."}',
+        '{"title": "OpenAI yangiligi", "summary": "Qisqa 3."}',
+        '{"title": "TechCrunch xabari", "summary": "Qisqa 1."}',
+    ]))
+    dp = Dispatcher()
+    dp.include_router(build_router(assistant, queue_db=db))
+
+    now = datetime.now(timezone.utc)
+    pool = [
+        NewsItem(
+            category="models",
+            source_name="The Verge AI",
+            title="Already Sent Verge Story",
+            url="https://www.theverge.com/ai/verge-already-sent?utm_source=rss",
+            summary="Old sent.",
+            published_at=now - timedelta(minutes=10),
+        ),
+        NewsItem(
+            category="models",
+            source_name="The Verge AI",
+            title="Newer Verge Story",
+            url="https://www.theverge.com/ai/verge-2",
+            summary="Verge 2.",
+            published_at=now - timedelta(minutes=20),
+        ),
+        NewsItem(
+            category="models",
+            source_name="TechCrunch AI",
+            title="Fresh TechCrunch Story",
+            url="https://techcrunch.com/ai/tc-1",
+            summary="TC 1.",
+            published_at=now - timedelta(minutes=30),
+        ),
+        NewsItem(
+            category="models",
+            source_name="OpenAI News",
+            title="OpenAI Tool Update",
+            url="https://openai.com/news/oa-1",
+            summary="OA 1.",
+            published_at=now - timedelta(minutes=40),
+        ),
+    ]
+
+    async def fake_fetch_media_news_items(
+        *,
+        days: int = 7,
+        limit: int = 5,
+        exclude_urls: Optional[set[str]] = None,
+        last_source_name: Optional[str] = None,
+        **kwargs: Any,
+    ) -> List[NewsItem]:
+        from assistant.news_fetcher import _normalize_url, _order_with_source_rotation
+        excl = {_normalize_url(u) for u in (exclude_urls or set()) if u}
+        cands = [it for it in pool if _normalize_url(it.url) not in excl]
+        return _order_with_source_rotation(cands, last_source_name=last_source_name)[:limit]
+
+    async def _call_preview(msg_id: int) -> str:
+        before = len(session.requests)
+        await dp.feed_update(
+            bot,
+            Update(
+                update_id=msg_id,
+                message=Message(
+                    message_id=msg_id,
+                    date=datetime.now(),
+                    chat=Chat(id=123456, type="private"),
+                    from_user=User(id=123456, is_bot=False, first_name="Owner"),
+                    text="/news_media",
+                    entities=[MessageEntity(type="bot_command", offset=0, length=11)],
+                ),
+            ),
+        )
+        new_msgs = [r.text for r in session.requests[before:] if isinstance(r, SendMessage)]
+        return new_msgs[-1]
+
+    with patch("assistant.handlers.fetch_media_news_items", side_effect=fake_fetch_media_news_items):
+        # 1st preview: excludes already-sent Verge #1, and rotates away from DB last source ('The Verge AI') -> TechCrunch AI!
+        p1 = await _call_preview(101)
+        assert "verge-already-sent" not in p1
+        assert "https://techcrunch.com/ai/tc-1" in p1
+
+        # 2nd preview: cursor excludes TC-1 and rotates away from TechCrunch -> Verge #2!
+        p2 = await _call_preview(102)
+        assert "https://www.theverge.com/ai/verge-2" in p2
+
+        # 3rd preview: cursor excludes TC-1 & Verge #2 -> OpenAI News!
+        p3 = await _call_preview(103)
+        assert "https://openai.com/news/oa-1" in p3
+
+        # Distinct preview on every consecutive call
+        assert len({p1, p2, p3}) == 3
+
+        # 4th preview: all remaining unsent items were previewed once -> cursor wraps cleanly (never shows already-sent or repeats p3!)
+        p4 = await _call_preview(104)
+        assert "verge-already-sent" not in p4
+        assert "https://openai.com/news/oa-1" not in p4
+        assert "https://www.theverge.com/ai/verge-2" in p4
+
+
+@pytest.mark.asyncio
+async def test_publish_next_media_news_rotates_away_from_last_sent_source(tmp_path: Path):
+    db = ContentQueueDB(tmp_path / "rotate_sched.db")
+    # Simulate The Verge AI was just sent recently
+    db.record_sent_media_news(
+        url="https://www.theverge.com/ai/old-verge",
+        title="Old Verge",
+        source_name="The Verge AI",
+        media_type="message",
+    )
+
+    bot = MagicMock()
+    bot.send_message = AsyncMock(return_value=MagicMock(message_id=700))
+    bot.send_photo = AsyncMock()
+    bot.send_video = AsyncMock()
+    bot.send_animation = AsyncMock()
+
+    assistant = MagicMock()
+    assistant.channel_store.channel_id = "@Jumanazarov_Coder"
+    assistant.generator = FakeGenerator(responses=[
+        '{"title": "HF yangi modeli", "summary": "Qisqa."}',
+        '{"title": "Yangi Verge xabari", "summary": "Qisqa."}',
+    ])
+
+    now = datetime.now(timezone.utc)
+    d_verge = (now - timedelta(minutes=15)).strftime("%a, %d %b %Y %H:%M:%S +0000")
+    d_hf = (now - timedelta(minutes=30)).strftime("%a, %d %b %Y %H:%M:%S +0000")
+
+    async def fake_fetch(url: str, timeout: float) -> Tuple[int, str, str]:
+        if "theverge.com/rss" in url:
+            return (
+                200,
+                f"""<rss version="2.0"><channel><title>The Verge AI</title>
+                  <item><title>Latest Verge AI</title><link>https://www.theverge.com/ai/latest</link><pubDate>{d_verge}</pubDate></item>
+                </channel></rss>""",
+                "application/rss+xml",
+            )
+        if "huggingface.co/blog/feed.xml" in url:
+            return (
+                200,
+                f"""<rss version="2.0"><channel><title>Hugging Face Blog</title>
+                  <item><title>Fresh HF Blog Post</title><link>https://huggingface.co/blog/fresh</link><pubDate>{d_hf}</pubDate></item>
+                </channel></rss>""",
+                "application/rss+xml",
+            )
+        if url in ("https://huggingface.co/blog/fresh", "https://www.theverge.com/ai/latest"):
+            return 200, "<html><body>plain</body></html>", "text/html"
+        raise RuntimeError("offline")
+
+    sched = DailyChannelScheduler(bot=bot, assistant=assistant, owner_id=123456, db=db)
+
+    # Even though Verge item is newer (15m ago vs 30m ago), DB last source is 'The Verge AI' -> rotates to 'Hugging Face Blog'!
+    ok1, _, data1 = await sched.publish_next_media_news(days=7, use_ai=True, url_fetcher=fake_fetch)
+    assert ok1 is True
+    assert data1["source_name"] == "Hugging Face Blog"
+    assert db.get_last_sent_media_news_source() == "Hugging Face Blog"
+
+    # Next run rotates away from 'Hugging Face Blog' -> picks 'The Verge AI'!
+    ok2, _, data2 = await sched.publish_next_media_news(days=7, use_ai=True, url_fetcher=fake_fetch)
+    assert ok2 is True
+    assert data2["source_name"] == "The Verge AI"
+    assert db.get_last_sent_media_news_source() == "The Verge AI"
+
+

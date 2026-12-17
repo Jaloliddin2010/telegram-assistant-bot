@@ -1363,6 +1363,31 @@ async def enrich_item_media(
     return item
 
 
+def _order_with_source_rotation(
+    candidates: List[NewsItem],
+    last_source_name: Optional[str] = None,
+) -> List[NewsItem]:
+    """Reorder newest-first candidates so consecutive picks rotate away from last_source_name."""
+    if not candidates:
+        return []
+    remaining = list(candidates)
+    ordered: List[NewsItem] = []
+    prev_src = (last_source_name or "").strip().lower()
+
+    while remaining:
+        pick_idx = 0
+        if prev_src:
+            for idx, item in enumerate(remaining):
+                if item.source_name.strip().lower() != prev_src:
+                    pick_idx = idx
+                    break
+        chosen = remaining.pop(pick_idx)
+        ordered.append(chosen)
+        prev_src = chosen.source_name.strip().lower()
+
+    return ordered
+
+
 async def fetch_media_news_items(
     *,
     days: int = 7,
@@ -1374,8 +1399,9 @@ async def fetch_media_news_items(
     now_dt: Optional[datetime] = None,
     enrich_media: bool = True,
     exclude_urls: Optional[set[str]] = None,
+    last_source_name: Optional[str] = None,
 ) -> List[NewsItem]:
-    """Fetch real AI news items from MEDIA_NEWS_SOURCES sorted newest-first, skipping exclude_urls."""
+    """Fetch real AI news items sorted newest-first, skipping exclude_urls and rotating source_name."""
     report = await fetch_weekly_ai_news(
         days=days,
         timeout_seconds=feed_timeout_seconds,
@@ -1385,7 +1411,7 @@ async def fetch_media_news_items(
     )
     raw_items = [item for cat in report.categories for item in cat.items]
     excluded_norm = {_normalize_url(u) for u in (exclude_urls or set()) if u}
-    deduped: List[NewsItem] = []
+    candidates: List[NewsItem] = []
     seen_urls: set[str] = set()
     for item in sorted(
         raw_items,
@@ -1400,9 +1426,10 @@ async def fetch_media_news_items(
             continue
         if norm:
             seen_urls.add(norm)
-        deduped.append(item)
-        if len(deduped) >= max(0, limit):
-            break
+        candidates.append(item)
+
+    rotated = _order_with_source_rotation(candidates, last_source_name=last_source_name)
+    deduped = rotated[: max(0, limit)]
 
     if enrich_media and deduped:
         if url_fetcher is not None:
