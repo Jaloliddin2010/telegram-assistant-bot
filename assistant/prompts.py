@@ -208,7 +208,7 @@ def build_weekly_digest_prompt(
 3. IXÇAM FORMAT VA TELEGRAM HTML QOIDALARI (1200–1800 BELGI, TAVSIYA <= 2200, QATʼIY LIMIT <= 3800):
 - Sarlavha: `🔥 <b>{tag}: &lt;eng asosiy 1–2 mavzu&gt;</b>`
 - **4–5 ta eng sara yangilik**: har biri mos emoji bilan boşlansin, 1–2 qisqa gapda aniq fakt va `<a href="...">Manba</a>` havolasi bilan yozilsin.
-- **1 ta qisqa amaliy kod bloki**: `<pre><code class="language-python">...</code></pre>` yoki `<pre><code class="language-bash">...</code></pre>` (5–8 qator).
+- Kod bloki majburiy emas: faqat haqiqiy yangilik yoki API özgarişi uçun zarur bölsa `<pre><code class="language-python">...</code></pre>` yoz; sunʼiy yoki töldiruvçi misol qöşma!
 - Oxirida **öquvçiga qaratilgan 1 ta qisqa amaliy savol** ("siz" şaklida), söng heshteglar va footer (jami hajm **1200–1800 belgi** atrofida, tavsiya **<= 2200**, qatʼiy çegara **<= 3800 belgi**):
 
 #ai_digest #ai_engineering #python #build_in_public
@@ -226,8 +226,9 @@ def build_weekly_digest_prompt(
         f"{history_block}\n\n"
         f"Yuqoridagi real manbalardan FAQAT oxirgi 7 kunlik, avvalgi dayjestlarda takrorlanmagan "
         f"4–5 ta sara yangilikni tanlab, `{tag}` postini ixçam (1200–1800 belgi, tavsiya <= 2200, "
-        f"limit <= 3800), har birida `<a href=\"...\">Manba</a>` havolasi, 5–8 qatorli kod bloki, "
-        f"oxirida 1 ta qisqa amaliy savol va Yangi özbek lotin alifbosida tayyor Telegram HTML sifatida qaytar."
+        f"limit <= 3800), har birida `<a href=\"...\">Manba</a>` havolasi, "
+        f"oxirida 1 ta qisqa amaliy savol va Yangi özbek lotin alifbosida tayyor Telegram HTML sifatida qaytar "
+        f"(kod bloki faqat haqiqiy API/yangilik uçun zarur bölsa qöşilsin, sunʼiy misol qöşma)."
     )
     return system_prompt, user_prompt
 

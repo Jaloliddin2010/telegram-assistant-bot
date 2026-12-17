@@ -243,7 +243,8 @@ async def test_news_fetcher_filters_recent_and_handles_failures_gracefully():
     assert len(validated) <= DIGEST_RECOMMENDED_MAX_CHARS
     assert len(validated) <= TELEGRAM_MESSAGE_LIMIT
     assert "AI Dayjest #01" in validated
-    assert '<pre><code class="language-python">' in validated
+    assert "<pre><code" not in validated
+    assert "<a href=" in validated
     assert count_emojis(validated) >= 5
     assert check_new_uzbek_alphabet_issues(validated) == []
     assert "#ai_digest" in validated
@@ -309,7 +310,8 @@ def test_digest_selects_top_five_diverse_items_and_enforces_concise_budget():
     assert len(validated) <= DIGEST_RECOMMENDED_MAX_CHARS
     assert len(validated) <= TELEGRAM_MESSAGE_LIMIT
     assert "AI Dayjest #01" in validated
-    assert '<pre><code class="language-python">' in validated
+    assert "<pre><code" not in validated
+    assert "is_recent" not in validated
     assert count_emojis(validated) >= 5
     assert check_new_uzbek_alphabet_issues(validated) == []
     # Only top 5 items included, not all 21
@@ -391,6 +393,20 @@ def test_digest_4096_limit_and_2200_recommended_cap_and_prompt_rules():
     assert "https://example.com/old-news" in usr_p
     assert "Markdown" in sys_p
     assert "amaliy savol" in sys_p
+    assert "majburiy emas" in sys_p
+    assert "5–8 qatorli kod bloki" not in usr_p
+
+    # News-only digest WITHOUT any code block must pass validation cleanly
+    no_code_digest = (
+        "🔥 <b>AI Dayjest #02: LLM va Agentlar</b>\n\n"
+        '🧠 Yangi reliz eʼlon qilindi. <a href="https://example.com/1">Manba</a>\n'
+        '🤖 Agent vositasi yangilandi. <a href="https://example.com/2">Manba</a>\n\n'
+        "📌 Qaysi yangilikni loyihangizda sinab körmoqçisiz? 👇\n\n"
+        f"{DIGEST_HASHTAGS}\n\n{SPECIAL_FOOTER_HTML}"
+    )
+    ok_nc, validated_nc, iss_nc = validate_weekly_digest_html(no_code_digest, digest_number=2)
+    assert ok_nc is True, iss_nc
+    assert "<pre><code" not in validated_nc
 
 
 def test_digest_dedup_merge_marketing_filter_and_markdown_rejection(tmp_path: Path):

@@ -722,15 +722,7 @@ def validate_weekly_digest_html(
         issues.append(f"Kamida 5 ta stiker/emoji bölişi kerak (hozir {emoji_count} ta)")
 
     code_blocks = extract_code_blocks(final_post)
-    if not code_blocks:
-        issues.append(
-            'Dayjestda amaliy kod bloki (<pre><code class="language-python">...</code></pre>) topilmadi'
-        )
-    else:
-        _, first_code = code_blocks[0]
-        code_lines = [ln for ln in first_code.splitlines() if ln.strip()]
-        if len(code_lines) < 3:
-            issues.append(f"Kod bloki juda qisqa ({len(code_lines)} qator)")
+    if code_blocks:
         raw_match = _HTML_CODE_BLOCK_RE.search(final_post)
         if raw_match:
             raw_inner = raw_match.group(2) if raw_match.group(2) is not None else (raw_match.group(3) or "")

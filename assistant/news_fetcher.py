@@ -873,18 +873,6 @@ def select_top_news_items(
     return selected
 
 
-def _short_safe_code_snippet(digest_number: int) -> str:
-    """Return a concise 6-line runnable Python snippet relevant to digest freshness filtering."""
-    return format_code_block(
-        "from datetime import datetime, timedelta, timezone\n\n"
-        "def is_recent(iso_ts: str, days: int = 7) -> bool:\n"
-        "    dt = datetime.fromisoformat(iso_ts.replace('Z', '+00:00'))\n"
-        "    return dt >= datetime.now(timezone.utc) - timedelta(days=days)\n\n"
-        f"print('AI Dayjest #{digest_number:02d}', is_recent('2099-01-01T00:00:00Z'))",
-        language="python",
-    )
-
-
 def build_digest_fallback_html(
     digest_number: int,
     report: WeeklyDigestReport,
@@ -955,9 +943,6 @@ def build_digest_fallback_html(
                 lines.append(f'{em} <code>{safe_title}</code> ({tag} · <a href="{safe_url}">{safe_src}</a>)')
 
     lines.extend([
-        "",
-        "💻 <b>Qisqa amaliy kod (7 kunlik filtr):</b>",
-        _short_safe_code_snippet(digest_number),
         "",
         "📌 Uşbu yangiliklardan qaysi birini öz loyihangizda sinab körmoqçisiz? 👇",
         "",
