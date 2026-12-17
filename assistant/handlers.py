@@ -1513,7 +1513,8 @@ def build_router(
             f"📰 <b>AI Dayjestlar:</b> <b>{stats['digests_7d']}</b> ta (umumiy: <b>{stats['digests_total']}</b>)\n"
             f"• Saralangan yangiliklar: <code>{stats['digest_items_7d']}</code> / <code>{stats['digest_items_total']}</code>\n\n"
             f"📦 <b>GitHub topilmalari:</b> <b>{stats['rs_7d']}</b> ta (umumiy: <b>{stats['rs_total']}</b>)\n"
-            f"🧩 <b>Poll / Quiz:</b> <b>{stats['cp_7d']}</b> ta (umumiy: <b>{stats['cp_total']}</b>)\n\n"
+            f"🧩 <b>Poll / Quiz:</b> <b>{stats['cp_7d']}</b> ta (umumiy: <b>{stats['cp_total']}</b>)\n"
+            f"🌐 <b>Real media yangiliklar (09:00/14:00):</b> <b>{stats.get('media_news_7d', 0)}</b> ta (umumiy: <b>{stats.get('media_news_total', 0)}</b>)\n\n"
             f"{tags_block}\n\n"
             f"👥 <b>Kanal obunaçilari:</b> {sub_line}"
         )

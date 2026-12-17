@@ -294,6 +294,30 @@ def test_db_channel_stats_snapshots_and_weekly_stats(tmp_path: Path):
         conn.execute("UPDATE repo_spotlights SET sent_at = ?", (recent_str,))
         conn.commit()
 
+    # Real media news: 1 recent, 1 old
+    db.record_sent_media_news(
+        url="https://openai.com/news/recent-media",
+        title="Recent Media News",
+        source_name="OpenAI News",
+        media_type="photo",
+    )
+    db.record_sent_media_news(
+        url="https://openai.com/news/old-media",
+        title="Old Media News",
+        source_name="OpenAI News",
+        media_type="message",
+    )
+    with db._get_connection() as conn:
+        conn.execute(
+            "UPDATE sent_media_news SET sent_at = ? WHERE original_url = ?",
+            (recent_str, "https://openai.com/news/recent-media"),
+        )
+        conn.execute(
+            "UPDATE sent_media_news SET sent_at = ? WHERE original_url = ?",
+            (old_str, "https://openai.com/news/old-media"),
+        )
+        conn.commit()
+
     # Subscriber snapshots: day 1 -> first snapshot (delta None), day 2 -> +7, same-day update -> +10, day 3 -> -2
     s1 = db.record_subscriber_snapshot("@Jumanazarov_Coder", 100, stat_date="2026-12-16")
     assert s1["delta"] is None
@@ -328,6 +352,8 @@ def test_db_channel_stats_snapshots_and_weekly_stats(tmp_path: Path):
     assert stats["cp_total"] == 1
     assert stats["rs_7d"] == 1
     assert stats["rs_total"] == 1
+    assert stats["media_news_7d"] == 1
+    assert stats["media_news_total"] == 2
     assert stats["top_tags_scope"] == "7d"
     assert len(stats["top_tags"]) == 5
     tag_names = {t for t, _ in stats["top_tags"]}
@@ -343,6 +369,12 @@ async def test_stats_command_growth_fallback_unconfigured_and_stranger(tmp_path:
     yesterday = (datetime.now(timezone(timedelta(hours=5))) - timedelta(days=1)).strftime("%Y-%m-%d")
     db.record_subscriber_snapshot("@Jumanazarov_Coder", 120, stat_date=yesterday)
     db.mark_published(1)  # #ai_engineering
+    db.record_sent_media_news(
+        url="https://openai.com/news/sample",
+        title="Sample Media News",
+        source_name="OpenAI News",
+        media_type="photo",
+    )
 
     # Stranger silently ignored
     await _send_cmd(dp, bot, "/stats", user_id=777777, msg_id=20)
@@ -356,6 +388,8 @@ async def test_stats_command_growth_fallback_unconfigured_and_stranger(tmp_path:
     assert "125" in txt
     assert "+5" in txt
     assert "#ai_engineering" in txt
+    assert "Real media yangiliklar" in txt
+    assert "<b>1</b> ta (umumiy: <b>1</b>)" in txt
     assert check_new_uzbek_alphabet_issues(txt) == []
 
     # 2. API permission error -> graceful fallback using saved snapshot

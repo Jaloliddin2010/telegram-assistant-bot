@@ -2297,6 +2297,7 @@ class ContentQueueDB:
         cp_7d = cp_total = 0
         cp_quiz_7d = cp_regular_7d = 0
         rs_7d = rs_total = 0
+        mn_7d = mn_total = 0
 
         tags_7d: Counter[str] = Counter()
         tags_all: Counter[str] = Counter()
@@ -2387,6 +2388,15 @@ class ContentQueueDB:
                         rs_7d += 1
                         tags_7d["#github"] += 1
 
+            if "sent_media_news" in tables:
+                for row in conn.execute(
+                    "SELECT sent_at FROM sent_media_news"
+                ).fetchall():
+                    mn_total += 1
+                    sent = str(row["sent_at"] or "")
+                    if sent and sent >= cutoff_str:
+                        mn_7d += 1
+
         if tags_7d:
             top_tags = sorted(tags_7d.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
             top_tags_scope = "7d"
@@ -2413,6 +2423,8 @@ class ContentQueueDB:
             "cp_regular_7d": cp_regular_7d,
             "rs_7d": rs_7d,
             "rs_total": rs_total,
+            "media_news_7d": mn_7d,
+            "media_news_total": mn_total,
             "top_tags": top_tags,
             "top_tags_scope": top_tags_scope,
             "subscriber_snapshot": self.get_latest_subscriber_snapshot(),
