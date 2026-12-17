@@ -15,6 +15,7 @@ from typing import Any, Callable, Deque, Dict, Optional
 
 from aiogram.exceptions import TelegramAPIError
 
+from assistant.alerts import AdminAlertManager, classify_gemini_alert_type
 from assistant.config import Settings
 from assistant.gemini_client import (
     GeminiAuthError,
@@ -181,6 +182,11 @@ class Assistant:
         self.takeovers: Dict[int, float] = {}
         self.chat_locks: Dict[int, asyncio.Lock] = {}
         self.last_error_notification: float = 0.0
+        self.alerts = AdminAlertManager(
+            settings.owner_id,
+            clock=self.clock,
+            secrets=(settings.gemini_api_key, settings.bot_token),
+        )
 
     def _get_lock(self, chat_id: int) -> asyncio.Lock:
         if chat_id not in self.chat_locks:
@@ -465,19 +471,34 @@ class Assistant:
                     self.state.limit_until = e.resets_at
                 else:
                     self.state.limit_until = now + self.settings.limit_cooldown_minutes * 60
-                if self.settings.auto_send:
-                    await self._notify_owner(
-                        bot,
-                        f"⚠️ Gemini limitiga yetildi. Bot vaqtincha to'xtatildi. Sabab: {e.message}",
-                    )
+                await self.alerts.send_alert(
+                    bot,
+                    "gemini_limit",
+                    "Gemini API limiti tugadi (429 / quota).",
+                    e.message,
+                )
                 return self._record_outcome(Outcome.limited)
+            except GeminiTimeout as e:
+                logger.error(f"Gemini timeout: {e.message}")
+                await self.alerts.send_alert(
+                    bot,
+                    "gemini_timeout",
+                    "Gemini API javob vaqti tugadi (timeout).",
+                    e.message,
+                )
+                return self._record_outcome(Outcome.error)
             except GeminiError as e:
                 logger.error(f"Gemini error: {e.message}")
-                if self.settings.auto_send:
-                    await self._notify_owner(
-                        bot,
-                        f"❌ Gemini xatosi: {e.message[:200]}",
+                alert_kind = classify_gemini_alert_type(e)
+                if alert_kind:
+                    title = (
+                        "Gemini API limiti tugadi (429 / quota)."
+                        if alert_kind == "gemini_limit"
+                        else "Gemini API javob vaqti tugadi (timeout)."
                     )
+                    await self.alerts.send_alert(bot, alert_kind, title, e.message)
+                elif self.settings.auto_send:
+                    await self.alerts.send_alert(bot, "gemini_error", "Gemini API xatosi yuz berdi.", e.message)
                 return self._record_outcome(Outcome.error)
             except Exception as e:
                 logger.error(f"Unexpected generation error: {e}")

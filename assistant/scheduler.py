@@ -28,6 +28,7 @@ from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarku
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
+from assistant.alerts import AdminAlertManager, classify_gemini_alert_type
 from assistant.db import ContentQueueDB
 from assistant.html_formatter import (
     DIGEST_HARD_MAX_CHARS,
@@ -119,6 +120,7 @@ class DailyChannelScheduler:
         *,
         news_fetcher: Optional[Callable[[], Awaitable[WeeklyDigestReport]]] = None,
         repo_fetcher: Optional[RepoUrlFetcher] = None,
+        alerts: Optional[AdminAlertManager] = None,
     ):
         self.bot = bot
         self.assistant = assistant
@@ -126,6 +128,17 @@ class DailyChannelScheduler:
         self.db = db or ContentQueueDB()
         self.news_fetcher = news_fetcher or fetch_weekly_ai_news
         self.repo_fetcher = repo_fetcher
+        if alerts is not None:
+            self.alerts = alerts
+        elif isinstance(getattr(assistant, "alerts", None), AdminAlertManager):
+            self.alerts = assistant.alerts
+        else:
+            settings_obj = getattr(assistant, "settings", None)
+            secrets = (
+                getattr(settings_obj, "gemini_api_key", ""),
+                getattr(settings_obj, "bot_token", ""),
+            )
+            self.alerts = AdminAlertManager(owner_id, secrets=secrets)
         self.scheduler = AsyncIOScheduler(timezone=TIMEZONE_NAME)
         self._is_running = False
 
@@ -176,6 +189,14 @@ class DailyChannelScheduler:
                     )
             except Exception as exc:
                 logger.warning(f"AI generation error ({exc}), using curated fallback.")
+                alert_kind = classify_gemini_alert_type(exc)
+                if alert_kind:
+                    title = (
+                        "Gemini API limiti tugadi (429 / quota)."
+                        if alert_kind == "gemini_limit"
+                        else "Gemini API javob vaqti tugadi (timeout)."
+                    )
+                    await self.alerts.send_alert(self.bot, alert_kind, title, str(exc))
 
         _, fallback_html, _ = validate_unified_brand_post(
             fallback_raw,
@@ -478,36 +499,66 @@ class DailyChannelScheduler:
             notify_owner=False,
         )
 
+    async def _run_guarded_job(self, job_id: str, coro: Awaitable[Any]) -> None:
+        try:
+            await coro
+        except Exception as exc:
+            logger.error(f"❌ Scheduled job '{job_id}' failed: {exc}")
+            await self.alerts.send_alert(
+                self.bot,
+                f"scheduler_error:{job_id}",
+                f"Scheduler vazifasi xato berdi: {job_id}",
+                str(exc),
+            )
+
     async def _daily_job(self) -> None:
         """Triggered daily at 20:00 Asia/Tashkent by APScheduler."""
         logger.info("⏰ 20:00 Asia/Tashkent job triggered! Publishing next queue post...")
-        await self.publish_next(dry_run=False, use_ai=True)
+        await self._run_guarded_job(
+            "daily_channel_post_2000",
+            self.publish_next(dry_run=False, use_ai=True),
+        )
 
     async def _special_december_job(self) -> None:
         """Triggered daily at 23:00 Asia/Tashkent; generates and directly publishes on the 11 Dec 2026 dates."""
         today_str = datetime.now(TZ_TASHKENT).strftime("%Y-%m-%d")
         logger.info(f"⏰ 23:00 Asia/Tashkent check running for {today_str}...")
-        await self.trigger_special_post(target_date=today_str, dry_run=False, use_ai=True)
+        await self._run_guarded_job(
+            "december_special_post_2300",
+            self.trigger_special_post(target_date=today_str, dry_run=False, use_ai=True),
+        )
 
     async def _weekly_digest_job(self) -> None:
         """Triggered every Sunday at 21:00 Asia/Tashkent by APScheduler."""
         logger.info("⏰ Sunday 21:00 Asia/Tashkent weekly AI digest triggered...")
-        await self.publish_weekly_digest(dry_run=False, use_ai=True)
+        await self._run_guarded_job(
+            "weekly_ai_news_digest",
+            self.publish_weekly_digest(dry_run=False, use_ai=True),
+        )
 
     async def _weekly_quiz_job(self) -> None:
         """Triggered every Wednesday at 19:00 Asia/Tashkent by APScheduler."""
         logger.info("⏰ Wednesday 19:00 Asia/Tashkent quiz poll triggered...")
-        await self.publish_next_poll("quiz")
+        await self._run_guarded_job(
+            "weekly_quiz_wednesday_1900",
+            self.publish_next_poll("quiz"),
+        )
 
     async def _weekly_regular_poll_job(self) -> None:
         """Triggered every Saturday at 19:00 Asia/Tashkent by APScheduler."""
         logger.info("⏰ Saturday 19:00 Asia/Tashkent community poll triggered...")
-        await self.publish_next_poll("regular")
+        await self._run_guarded_job(
+            "weekly_poll_saturday_1900",
+            self.publish_next_poll("regular"),
+        )
 
     async def _weekly_repo_spotlight_job(self) -> None:
         """Triggered every Friday at 19:00 Asia/Tashkent by APScheduler."""
         logger.info("⏰ Friday 19:00 Asia/Tashkent GitHub repo spotlight triggered...")
-        await self.publish_next_repo_spotlight(dry_run=False, use_github_api=True)
+        await self._run_guarded_job(
+            "weekly_github_repo_spotlight",
+            self.publish_next_repo_spotlight(dry_run=False, use_github_api=True),
+        )
 
     async def select_next_repo(
         self,
@@ -612,10 +663,23 @@ class DailyChannelScheduler:
         *,
         use_ai: bool = True,
         report: Optional[WeeklyDigestReport] = None,
+        emit_alerts: bool = True,
     ) -> Tuple[int, str, str, str, WeeklyDigestReport]:
         """Fetch verified AI Engineering sources and build a concise, deduped <=3800-char digest."""
         digest_number = self.db.get_next_digest_number()
         active_report = report if report is not None else await self.news_fetcher()
+        if (
+            emit_alerts
+            and active_report.total_sources > 0
+            and active_report.ok_sources * 2 < active_report.total_sources
+        ):
+            failed_cnt = active_report.total_sources - active_report.ok_sources
+            await self.alerts.send_alert(
+                self.bot,
+                "digest_sources_low",
+                "Haftalik dayjest manbalarining yarmidan köpi işlamadi.",
+                f"Işlamagan: {failed_cnt}/{active_report.total_sources} (faol: {active_report.ok_sources})",
+            )
         seen_urls, seen_topics = self.db.get_published_digest_history()
         news_context = active_report.to_prompt_context(
             seen_urls=seen_urls,
@@ -658,6 +722,15 @@ class DailyChannelScheduler:
                     )
             except Exception as exc:
                 logger.warning(f"Weekly digest AI error ({exc}), using grounded fallback.")
+                if emit_alerts:
+                    alert_kind = classify_gemini_alert_type(exc)
+                    if alert_kind:
+                        title = (
+                            "Gemini API limiti tugadi (429 / quota)."
+                            if alert_kind == "gemini_limit"
+                            else "Gemini API javob vaqti tugadi (timeout)."
+                        )
+                        await self.alerts.send_alert(self.bot, alert_kind, title, str(exc))
 
         fallback_html = build_digest_fallback_html(
             digest_number,
@@ -686,6 +759,7 @@ class DailyChannelScheduler:
         digest_number, title, final_html, source_mode, active_report = await self.build_weekly_digest(
             use_ai=use_ai,
             report=report,
+            emit_alerts=(not dry_run),
         )
 
         payload = {
