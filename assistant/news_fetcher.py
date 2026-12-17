@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
 import aiohttp
 
@@ -31,6 +31,10 @@ from assistant.html_formatter import (
     to_new_uzbek_alphabet,
     validate_weekly_digest_html,
 )
+from assistant.prompts import STYLE_AND_ALPHABET_RULES
+
+from assistant.language import detect_language
+from assistant.prompts import STYLE_AND_ALPHABET_RULES
 
 logger = logging.getLogger("news_fetcher")
 
@@ -55,6 +59,24 @@ class SourceConfig:
     url: str
     kind: str  # "rss", "hf_models", "hf_space", "html"
     fallback_url: Optional[str] = None
+    keywords_filter: Tuple[str, ...] = ()
+
+
+UZ_AI_KEYWORDS: Tuple[str, ...] = (
+    "ai",
+    "sun'iy intellekt",
+    "sunʼiy intellekt",
+    "ии",
+    "llm",
+    "chatgpt",
+    "openai",
+    "gemini",
+    "agent",
+    "neyrotarmoq",
+    "neyrotarmoqlar",
+    "mashinaviy o'qitish",
+    "deep learning",
+)
 
 
 @dataclass
@@ -336,9 +358,9 @@ MEDIA_NEWS_SOURCES: Tuple[SourceConfig, ...] = (
         key="the_verge_ai",
         category="models",
         name="The Verge AI",
-        url="https://www.theverge.com/rss/artificial-intelligence/index.xml",
+        url="https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
         kind="rss",
-        fallback_url="https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
+        fallback_url="https://www.theverge.com/rss/artificial-intelligence/index.xml",
     ),
     SourceConfig(
         key="ars_technica_ai",
@@ -367,6 +389,62 @@ MEDIA_NEWS_SOURCES: Tuple[SourceConfig, ...] = (
         name="Two Minute Papers (YouTube)",
         url="https://www.youtube.com/feeds/videos.xml?channel_id=UCbfYPyITQ-7l4upoX8nvctg",
         kind="rss",
+    ),
+    # Global AI feeds (unfiltered)
+    SourceConfig(
+        key="deepmind_blog",
+        category="models",
+        name="Google DeepMind Blog",
+        url="https://deepmind.google/blog/rss.xml",
+        kind="rss",
+    ),
+    SourceConfig(
+        key="google_ai_blog",
+        category="models",
+        name="Google AI Blog",
+        url="https://blog.google/innovation-and-ai/technology/ai/rss/",
+        kind="rss",
+    ),
+    SourceConfig(
+        key="aws_ml_blog",
+        category="inference",
+        name="AWS Machine Learning Blog",
+        url="https://aws.amazon.com/blogs/machine-learning/feed/",
+        kind="rss",
+    ),
+    SourceConfig(
+        key="arxiv_cs_ai",
+        category="models",
+        name="arXiv cs.AI",
+        url="https://rss.arxiv.org/rss/cs.AI",
+        kind="rss",
+    ),
+    # Uzbekistan general news RSS feeds (strictly AI-keyword filtered)
+    SourceConfig(
+        key="kun_uz",
+        category="models",
+        name="Kun.uz",
+        url="https://kun.uz/news/rss",
+        kind="rss",
+        keywords_filter=UZ_AI_KEYWORDS,
+    ),
+    SourceConfig(
+        key="uza_uz",
+        category="models",
+        name="O'zA",
+        url="https://uza.uz/uz/rss",
+        kind="rss",
+        fallback_url="https://uza.uz/rss",
+        keywords_filter=UZ_AI_KEYWORDS,
+    ),
+    SourceConfig(
+        key="gazeta_uz",
+        category="models",
+        name="Gazeta.uz",
+        url="https://www.gazeta.uz/ru/rss/",
+        kind="rss",
+        fallback_url="https://www.gazeta.uz/oz/rss/",
+        keywords_filter=UZ_AI_KEYWORDS,
     ),
 )
 
@@ -746,6 +824,37 @@ def extract_media_from_html(
     }
 
 
+def _normalize_apostrophes(text: str) -> str:
+    return re.sub(r"[‘ʻ’ʼ`]", "'", text or "")
+
+
+def matches_keywords(text: str, keywords: Tuple[str, ...]) -> bool:
+    """Return True if text matches any AI keyword with safe word boundaries (avoiding e.g. 'России' or 'said')."""
+    if not keywords:
+        return True
+    haystack = _normalize_apostrophes(text).lower()
+    if not haystack.strip():
+        return False
+
+    for kw in keywords:
+        norm_kw = _normalize_apostrophes(kw).strip().lower()
+        if not norm_kw:
+            continue
+        escaped = re.escape(norm_kw)
+        if len(norm_kw) <= 3 or " " in norm_kw:
+            # Exact word/phrase boundaries so 'ai' skips 'main'/'said' and 'ии' skips 'России'
+            if norm_kw == "llm":
+                pattern = r"(?<!\w)llms?(?!\w)"
+            else:
+                pattern = rf"(?<!\w){escaped}(?!\w)"
+        else:
+            # Allow Uzbek/Russian suffixes (e.g. ChatGPTga, neyrotarmoqlar, agentlar)
+            pattern = rf"(?<!\w){escaped}"
+        if re.search(pattern, haystack, flags=re.IGNORECASE):
+            return True
+    return False
+
+
 def _parse_rss_or_atom(
     xml_text: str,
     source: SourceConfig,
@@ -800,6 +909,9 @@ def _parse_rss_or_atom(
             continue
 
         resolved_url = link or guid_permalink or source.url
+        if source.keywords_filter and not matches_keywords(f"{title} {summary}", source.keywords_filter):
+            continue
+
         media_info = _extract_rss_entry_media(elem, resolved_url)
         if not summary and media_info["description_hint"]:
             summary = media_info["description_hint"]
@@ -1201,8 +1313,9 @@ async def fetch_media_news_items(
     url_fetcher: Optional[UrlFetcher] = None,
     now_dt: Optional[datetime] = None,
     enrich_media: bool = True,
+    exclude_urls: Optional[set[str]] = None,
 ) -> List[NewsItem]:
-    """Fetch real AI news items from MEDIA_NEWS_SOURCES sorted newest-first and enrich missing media."""
+    """Fetch real AI news items from MEDIA_NEWS_SOURCES sorted newest-first, skipping exclude_urls."""
     report = await fetch_weekly_ai_news(
         days=days,
         timeout_seconds=feed_timeout_seconds,
@@ -1211,6 +1324,7 @@ async def fetch_media_news_items(
         now_dt=now_dt,
     )
     raw_items = [item for cat in report.categories for item in cat.items]
+    excluded_norm = {_normalize_url(u) for u in (exclude_urls or set()) if u}
     deduped: List[NewsItem] = []
     seen_urls: set[str] = set()
     for item in sorted(
@@ -1222,7 +1336,7 @@ async def fetch_media_news_items(
         reverse=True,
     ):
         norm = _normalize_url(item.url)
-        if norm and norm in seen_urls:
+        if norm and (norm in seen_urls or norm in excluded_norm):
             continue
         if norm:
             seen_urls.add(norm)
@@ -1248,8 +1362,115 @@ async def fetch_media_news_items(
     return deduped
 
 
-def format_real_news_post_html(item: NewsItem) -> str:
-    """Format a strictly grounded Telegram HTML post from a real NewsItem (zero fabricated facts)."""
+_UZ_TEXT_MARKERS_RE = re.compile(
+    r"(?:\b(?:va|bilan|uchun|uçun|haqida|bo['‘ʻ’ʼ]yicha|böyiça|qildi|qilindi|yangi|"
+    r"tizimi|modeli|ishga|işga|tushdi|tuşdi|boshlandi|boşlandi|orqali|sifatida|"
+    r"tomonidan|özbek|ozbek|sun['‘ʻ’ʼ]iy|intellekt)\b|"
+    r"[öğşçÖĞŞÇўқғҳЎҚҒҲ]|(?:o|g)['‘ʻ’ʼ])",
+    re.IGNORECASE,
+)
+
+
+def _is_uzbek_text(text: str) -> bool:
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return True
+    if detect_language(cleaned) == "ru":
+        # Check for Uzbek Cyrillic letters specifically (ў қ ғ ҳ) vs pure Russian
+        return bool(re.search(r"[ўқғҳЎҚҒҲ]", cleaned))
+    if re.search(r"[öğşçÖĞŞÇўқғҳЎҚҒҲ]", cleaned):
+        return True
+    hits = _UZ_TEXT_MARKERS_RE.findall(cleaned)
+    return len(hits) >= 2
+
+
+def _parse_translation_response(
+    raw: str,
+    fallback_title: str,
+    fallback_summary: str,
+) -> Tuple[str, str]:
+    text = (raw or "").strip()
+    if not text:
+        return fallback_title, fallback_summary
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
+
+    parsed_dict: Optional[Dict[str, Any]] = None
+    try:
+        candidate = json.loads(text)
+        if isinstance(candidate, dict):
+            parsed_dict = candidate
+    except Exception:
+        json_match = re.search(r"\{.*\}", text, flags=re.DOTALL)
+        if json_match:
+            try:
+                candidate = json.loads(json_match.group(0))
+                if isinstance(candidate, dict):
+                    parsed_dict = candidate
+            except Exception:
+                parsed_dict = None
+
+    if parsed_dict is not None:
+        t = re.sub(r"<[^>]+>", "", str(parsed_dict.get("title") or "")).strip() or fallback_title
+        s = re.sub(r"<[^>]+>", "", str(parsed_dict.get("summary") or "")).strip()
+        if not fallback_summary and s == "(yöq)":
+            s = ""
+        return t, s or fallback_summary
+
+    lines = [re.sub(r"<[^>]+>", "", ln).strip() for ln in text.splitlines() if ln.strip()]
+    if lines:
+        t = re.sub(r"^(?:title|sarlavha)\s*:\s*", "", lines[0], flags=re.IGNORECASE).strip() or fallback_title
+        rest = " ".join(re.sub(r"^(?:summary|xulosa)\s*:\s*", "", ln, flags=re.IGNORECASE).strip() for ln in lines[1:]).strip()
+        return t, rest or fallback_summary
+
+    return fallback_title, fallback_summary
+
+
+async def translate_news_item_uz(
+    item: NewsItem,
+    generator: Any = None,
+) -> Tuple[str, str]:
+    """Translate non-Uzbek news title & summary via Gemini strictly from real RSS text, or apply New Uzbek Latin."""
+    raw_title = (item.title or "").strip()
+    raw_summary = (item.summary or "").strip()
+    combined = f"{raw_title} {raw_summary}".strip()
+
+    if _is_uzbek_text(combined):
+        return to_new_uzbek_alphabet(raw_title), to_new_uzbek_alphabet(raw_summary)
+
+    if generator is None or not hasattr(generator, "generate"):
+        return raw_title, raw_summary
+
+    sys_prompt = (
+        "Sen texnik muharrir va tarjimonsan. Faqat berilgan real yangilik sarlavhasi "
+        "va qisqa xulosasini özbek tiliga qisqa, aniq va tüşunarli tarjima qil.\n"
+        f"{STYLE_AND_ALPHABET_RULES}\n"
+        "QATʼIY QOIDALAR:\n"
+        "- FAQAT berilgan asl sarlavha va asl xulosadagi maʼlumotlarga tayan.\n"
+        "- Heç qanday yangi fakt, raqam, benchmark, rasm yoki havola qöşma va öylab topma.\n"
+        "- Javobni faqat oddiy JSON körinişida qaytar (`<code>`, `<pre>`, Markdown qöşma):\n"
+        '{"title": "...", "summary": "..."}'
+    )
+    usr_prompt = (
+        f"Manba: {item.source_name}\n"
+        f"Asl sarlavha: {raw_title}\n"
+        f"Asl xulosa: {raw_summary or '(yöq)'}"
+    )
+    try:
+        raw_reply = await generator.generate(sys_prompt, usr_prompt)
+        t_out, s_out = _parse_translation_response(raw_reply, raw_title, raw_summary)
+        return to_new_uzbek_alphabet(t_out), to_new_uzbek_alphabet(s_out)
+    except Exception as exc:
+        logger.warning(f"News translation failed for '{raw_title[:60]}': {exc}")
+        return raw_title, raw_summary
+
+
+def format_real_news_post_html(
+    item: NewsItem,
+    *,
+    translated_title: Optional[str] = None,
+    translated_summary: Optional[str] = None,
+) -> str:
+    """Format a strictly grounded Telegram HTML post without <code> or <pre> wrappers."""
     if is_youtube_url(item.url):
         icon = "▶️"
     elif item.media_type == "video":
@@ -1259,14 +1480,27 @@ def format_real_news_post_html(item: NewsItem) -> str:
     else:
         icon = "📰"
 
-    safe_title = html.escape(item.title)
+    raw_title = (translated_title if translated_title is not None else item.title).strip()
+    raw_summary = (translated_summary if translated_summary is not None else item.summary).strip()
+
+    if translated_title is not None or _is_uzbek_text(raw_title):
+        clean_title = to_new_uzbek_alphabet(raw_title)
+    else:
+        clean_title = raw_title
+
+    if raw_summary and (translated_summary is not None or _is_uzbek_text(raw_summary)):
+        clean_summary = to_new_uzbek_alphabet(raw_summary)
+    else:
+        clean_summary = raw_summary
+
+    safe_title = html.escape(clean_title)
     safe_src = html.escape(item.source_name)
     safe_url = html.escape(item.url, quote=True)
     date_str = item.published_at.strftime("%Y-%m-%d") if item.published_at else "yangi"
 
-    lines = [f"{icon} <b><code>{safe_title}</code></b>"]
-    if item.summary:
-        lines.append(f"\n<code>{html.escape(item.summary)}</code>")
+    lines = [f"{icon} <b>{safe_title}</b>"]
+    if clean_summary:
+        lines.append(f"\n{html.escape(clean_summary)}")
 
     if is_youtube_url(item.url):
         lines.append(
@@ -1282,6 +1516,12 @@ def format_real_news_post_html(item: NewsItem) -> str:
     lines.append(f'\n🔗 {safe_src} ({date_str}) — <a href="{safe_url}">Manba</a>')
     lines.append("\n#ai_news #ai_engineering")
     return "\n".join(lines).strip()
+
+
+async def prepare_real_news_post_html(item: NewsItem, generator: Any = None) -> str:
+    """Translate non-Uzbek items via Gemini (strictly grounded) and format clean Telegram HTML."""
+    t_uz, s_uz = await translate_news_item_uz(item, generator=generator)
+    return format_real_news_post_html(item, translated_title=t_uz, translated_summary=s_uz)
 
 
 _TITLE_STOPWORDS = {
@@ -1301,7 +1541,25 @@ _PRIORITY_KEYWORDS_RE = re.compile(
 
 
 def _normalize_url(url: str) -> str:
-    return (url or "").strip().lower().split("#", 1)[0].split("?", 1)[0].rstrip("/")
+    """Canonicalize URLs while preserving essential identifiers like YouTube ?v=."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    keep_params = []
+    for k, v in parse_qsl(parsed.query, keep_blank_values=False):
+        kl = k.lower()
+        if kl.startswith("utm_") or kl in ("fbclid", "gclid", "si", "mc_cid", "mc_eid", "ref", "source"):
+            continue
+        keep_params.append((kl, v))
+    return urlunparse((
+        parsed.scheme.lower(),
+        parsed.netloc.lower(),
+        parsed.path.rstrip("/"),
+        "",
+        urlencode(sorted(keep_params)),
+        "",
+    ))
 
 
 def _title_tokens(title: str) -> set[str]:

@@ -14,12 +14,15 @@ from aiogram.methods import EditMessageText, SendAnimation, SendMessage, SendPho
 from aiogram.types import Chat, Message, MessageEntity, Update, User
 
 from assistant.config import Settings
+from assistant.db import ContentQueueDB
 from assistant.handlers import build_router
+from assistant.html_formatter import check_new_uzbek_alphabet_issues
 from assistant.media_sender import TELEGRAM_CAPTION_LIMIT, send_news_media_post
 from assistant.news_fetcher import (
     MAX_VIDEO_DURATION_SECONDS,
     MEDIA_NEWS_SOURCES,
     NEWS_SOURCES,
+    UZ_AI_KEYWORDS,
     NewsItem,
     SourceConfig,
     _parse_rss_or_atom,
@@ -27,7 +30,10 @@ from assistant.news_fetcher import (
     extract_media_from_html,
     fetch_media_news_items,
     format_real_news_post_html,
+    matches_keywords,
+    prepare_real_news_post_html,
 )
+from assistant.scheduler import DailyChannelScheduler
 from assistant.service import Assistant
 from tests.conftest import FakeGenerator, RecordingSession
 
@@ -405,3 +411,191 @@ async def test_news_media_command_owner_only_and_stranger_ignored(tmp_path: Path
         assert len(photos) == 1
         assert photos[0].photo == "https://openai.com/real.jpg"
         assert photos[0].parse_mode == "HTML"
+
+
+def test_new_global_and_uzbek_sources_and_keyword_filter():
+    urls = {s.url for s in MEDIA_NEWS_SOURCES}
+    by_key = {s.key: s for s in MEDIA_NEWS_SOURCES}
+    for required in (
+        "https://deepmind.google/blog/rss.xml",
+        "https://blog.google/innovation-and-ai/technology/ai/rss/",
+        "https://aws.amazon.com/blogs/machine-learning/feed/",
+        "https://rss.arxiv.org/rss/cs.AI",
+        "https://openai.com/news/rss.xml",
+        "https://huggingface.co/blog/feed.xml",
+        "https://techcrunch.com/category/artificial-intelligence/feed/",
+        "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
+        "https://arstechnica.com/ai/feed/",
+        "https://kun.uz/news/rss",
+        "https://uza.uz/uz/rss",
+        "https://www.gazeta.uz/ru/rss/",
+    ):
+        assert required in urls
+
+    assert by_key["deepmind_blog"].keywords_filter == ()
+    assert by_key["kun_uz"].keywords_filter == UZ_AI_KEYWORDS
+    assert by_key["uza_uz"].keywords_filter == UZ_AI_KEYWORDS
+    assert by_key["gazeta_uz"].keywords_filter == UZ_AI_KEYWORDS
+
+    now = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    recent = (now - timedelta(hours=3)).strftime("%a, %d %b %Y %H:%M:%S +0000")
+    mixed_rss = f"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>Kun.uz</title>
+      <item><title>Saidbek Toshkentda yangi bog' ochdi</title><link>https://kun.uz/1</link><pubDate>{recent}</pubDate></item>
+      <item><title>Экономика России и экспорт товаров</title><link>https://kun.uz/2</link><pubDate>{recent}</pubDate></item>
+      <item><title>Oʻzbekistonda sun’iy intellekt markazi ishga tushdi</title><link>https://kun.uz/3</link><pubDate>{recent}</pubDate></item>
+      <item><title>Yangi OpenAI va Gemini agentlari taqdimoti</title><link>https://kun.uz/4</link><pubDate>{recent}</pubDate></item>
+      <item><title>Развитие ИИ и ChatGPT в банках</title><link>https://kun.uz/5</link><pubDate>{recent}</pubDate></item>
+    </channel></rss>"""
+    kept = _parse_rss_or_atom(mixed_rss, by_key["kun_uz"], now - timedelta(days=7), max_items=10)
+    kept_urls = [it.url for it in kept]
+    assert kept_urls == ["https://kun.uz/3", "https://kun.uz/4", "https://kun.uz/5"]
+    assert matches_keywords("Neyrotarmoqlar va mashinaviy o'qitish", UZ_AI_KEYWORDS) is True
+    assert matches_keywords("Deep Learning asosida LLM", UZ_AI_KEYWORDS) is True
+    assert matches_keywords("Main container repair schedule", UZ_AI_KEYWORDS) is False
+
+
+@pytest.mark.asyncio
+async def test_format_real_news_post_html_no_code_tags_translation_and_uzbek_alphabet():
+    en_item = NewsItem(
+        category="models",
+        source_name="Google DeepMind Blog",
+        title="Gemini updates for faster tool calls",
+        url="https://deepmind.google/blog/gemini-updates",
+        summary="New release reduces inference latency by 25%.",
+        published_at=datetime(2026, 12, 18, 9, 0, tzinfo=timezone.utc),
+    )
+    gen = FakeGenerator(responses=[
+        '{"title": "Tezkor tool chaqiruvlari uchun Gemini yangilanishi", '
+        '"summary": "Yangi reliz inference kechikishini 25% ga kamaytiradi."}'
+    ])
+    html_en = await prepare_real_news_post_html(en_item, generator=gen)
+    assert len(gen.calls) == 1
+    assert "<code>" not in html_en
+    assert "<pre>" not in html_en
+    assert "<b>Tezkor tool çaqiruvlari uçun Gemini yangilanişi</b>" in html_en
+    assert "Yangi reliz inference keçikişini 25% ga kamaytiradi." in html_en
+    assert '<a href="https://deepmind.google/blog/gemini-updates">Manba</a>' in html_en
+    assert check_new_uzbek_alphabet_issues(html_en) == []
+
+    # Already Uzbek news -> applies to_new_uzbek_alphabet WITHOUT calling Gemini
+    uz_item = NewsItem(
+        category="models",
+        source_name="Kun.uz",
+        title="O'zbekistonda sun'iy intellekt bo'yicha yangi loyiha boshlandi",
+        url="https://kun.uz/news/ai-1",
+        summary="Shahar maktablarida chiroyli tizim ishga tushdi.",
+        published_at=datetime(2026, 12, 18, 8, 0, tzinfo=timezone.utc),
+    )
+    html_uz = await prepare_real_news_post_html(uz_item, generator=gen)
+    assert len(gen.calls) == 1  # No extra Gemini call
+    assert "<code>" not in html_uz
+    assert "<pre>" not in html_uz
+    assert "<b>Özbekistonda sunʼiy intellekt böyiça yangi loyiha boşlandi</b>" in html_uz
+    assert "Şahar maktablarida çiroyli tizim işga tuşdi." in html_uz
+    assert check_new_uzbek_alphabet_issues(html_uz) == []
+
+    # Synchronous formatter alone also omits <code>/<pre> and converts Uzbek text
+    direct_html = format_real_news_post_html(uz_item)
+    assert "<code>" not in direct_html
+    assert "<pre>" not in direct_html
+    assert check_new_uzbek_alphabet_issues(direct_html) == []
+
+
+@pytest.mark.asyncio
+async def test_scheduler_registers_0900_1400_and_deduplicates_sent_urls(tmp_path: Path):
+    db = ContentQueueDB(tmp_path / "media_sched.db")
+    bot = MagicMock()
+    sent_photo_msg = MagicMock(message_id=501)
+    sent_text_msg = MagicMock(message_id=502)
+    bot.send_photo = AsyncMock(return_value=sent_photo_msg)
+    bot.send_message = AsyncMock(return_value=sent_text_msg)
+    bot.send_video = AsyncMock()
+    bot.send_animation = AsyncMock()
+
+    assistant = MagicMock()
+    assistant.channel_store.channel_id = "@Jumanazarov_Coder"
+    assistant.generator = FakeGenerator(responses=[
+        '{"title": "Birinchi AI xabar", "summary": "Qisqa xulosa 1."}',
+        '{"title": "Ikkinchi AI xabar", "summary": "Qisqa xulosa 2."}',
+    ])
+
+    sched = DailyChannelScheduler(bot=bot, assistant=assistant, owner_id=123456, db=db)
+    sched.start()
+    try:
+        jobs = {job.id: job for job in sched.scheduler.get_jobs()}
+        # Existing critical jobs remain intact
+        assert "daily_channel_post_2000" in jobs
+        assert "december_special_post_2300" in jobs
+        assert "auto_db_backup_2330" in jobs
+        # New 09:00 and 14:00 jobs registered in Asia/Tashkent
+        assert "daily_media_news_0900" in jobs
+        assert "daily_media_news_1400" in jobs
+        f09 = {f.name: str(f) for f in jobs["daily_media_news_0900"].trigger.fields}
+        f14 = {f.name: str(f) for f in jobs["daily_media_news_1400"].trigger.fields}
+        assert f09["hour"] == "9" and f09["minute"] == "0"
+        assert f14["hour"] == "14" and f14["minute"] == "0"
+        assert str(jobs["daily_media_news_0900"].trigger.timezone) == "Asia/Tashkent"
+        assert str(jobs["daily_media_news_1400"].trigger.timezone) == "Asia/Tashkent"
+    finally:
+        sched.shutdown()
+
+    now = datetime.now(timezone.utc)
+    d1 = (now - timedelta(hours=1)).strftime("%a, %d %b %Y %H:%M:%S +0000")
+    d2 = (now - timedelta(hours=5)).strftime("%a, %d %b %Y %H:%M:%S +0000")
+
+    async def fake_fetch(url: str, timeout: float) -> Tuple[int, str, str]:
+        if "openai.com/news/rss.xml" in url:
+            return (
+                200,
+                f"""<?xml version="1.0" encoding="UTF-8"?>
+                <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel>
+                  <item>
+                    <title>First AI Release</title>
+                    <link>https://openai.com/index/first?utm_source=rss</link>
+                    <description>First verified summary.</description>
+                    <media:thumbnail url="https://openai.com/first.jpg" />
+                    <pubDate>{d1}</pubDate>
+                  </item>
+                  <item>
+                    <title>Second AI Release</title>
+                    <link>https://openai.com/index/second</link>
+                    <description>Second verified summary.</description>
+                    <pubDate>{d2}</pubDate>
+                  </item>
+                </channel></rss>""",
+                "application/rss+xml",
+            )
+        if url == "https://openai.com/index/second":
+            return 200, "<html><body>No media tags</body></html>", "text/html"
+        raise RuntimeError("offline")
+
+    # 1st run (e.g. 09:00): sends newest item (First) as photo & records normalized URL
+    ok1, _, data1 = await sched.publish_next_media_news(days=7, use_ai=True, url_fetcher=fake_fetch)
+    assert ok1 is True
+    assert data1["url"] == "https://openai.com/index/first?utm_source=rss"
+    assert bot.send_photo.await_count == 1
+    assert db.is_media_news_sent("https://openai.com/index/first") is True
+
+    # 2nd run (e.g. 14:00): skips already-sent URL (despite ?utm_source) and sends Second via send_message fallback
+    ok2, _, data2 = await sched.publish_next_media_news(days=7, use_ai=True, url_fetcher=fake_fetch)
+    assert ok2 is True
+    assert data2["url"] == "https://openai.com/index/second"
+    assert bot.send_message.await_count == 1
+    assert db.is_media_news_sent("https://openai.com/index/second") is True
+
+    # 3rd run: all items already sent -> logs and skips gracefully without sending duplicate
+    ok3, msg3, data3 = await sched.publish_next_media_news(days=7, use_ai=True, url_fetcher=fake_fetch)
+    assert ok3 is False
+    assert data3 is None
+    assert "topilmadi" in msg3.lower()
+    assert bot.send_photo.await_count == 1
+    assert bot.send_message.await_count == 1
+
+    # Distinct YouTube ?v= video IDs must NOT collide in URL dedup
+    assert db.record_sent_media_news(
+        url="https://www.youtube.com/watch?v=vidAAA", title="YT 1", source_name="YT"
+    ) is True
+    assert db.is_media_news_sent("https://www.youtube.com/watch?v=vidAAA") is True
+    assert db.is_media_news_sent("https://www.youtube.com/watch?v=vidBBB") is False
+

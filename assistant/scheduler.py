@@ -39,10 +39,14 @@ from assistant.html_formatter import (
     validate_unified_brand_post,
     validate_weekly_digest_html,
 )
+from assistant.media_sender import send_news_media_post
 from assistant.news_fetcher import (
+    UrlFetcher,
     WeeklyDigestReport,
     build_digest_fallback_html,
+    fetch_media_news_items,
     fetch_weekly_ai_news,
+    prepare_real_news_post_html,
     select_top_news_items,
 )
 from assistant.polls import (
@@ -141,6 +145,7 @@ class DailyChannelScheduler:
             self.alerts = AdminAlertManager(owner_id, secrets=secrets)
         self.scheduler = AsyncIOScheduler(timezone=TIMEZONE_NAME)
         self._is_running = False
+        self._sent_media_urls_mem: set[str] = set()
 
     def _resolve_special_channel(self) -> Any:
         chan = getattr(getattr(self.assistant, "channel_store", None), "channel_id", None)
@@ -1020,13 +1025,113 @@ class DailyChannelScheduler:
             misfire_grace_time=3600,
         )
 
+        # 8. Daily 09:00 Asia/Tashkent real AI media news
+        self.scheduler.add_job(
+            self._daily_media_news_job,
+            trigger=CronTrigger(hour=9, minute=0, second=0, timezone=TIMEZONE_NAME),
+            id="daily_media_news_0900",
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+
+        # 9. Daily 14:00 Asia/Tashkent real AI media news
+        self.scheduler.add_job(
+            self._daily_media_news_job,
+            trigger=CronTrigger(hour=14, minute=0, second=0, timezone=TIMEZONE_NAME),
+            id="daily_media_news_1400",
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+
         self.scheduler.start()
         self._is_running = True
         logger.info(
-            "📅 DailyChannelScheduler started: 20:00 daily + 23:00 Dec + "
+            "📅 DailyChannelScheduler started: 09:00 & 14:00 media news + 20:00 daily + 23:00 Dec + "
             "Sun 21:00 digest + Fri 19:00 repo + Wed 19:00 quiz + Sat 19:00 poll + "
             "Mon/Wed/Fri/Sun 23:30 auto-backup (Asia/Tashkent)."
         )
+
+    async def _daily_media_news_job(self) -> None:
+        """Triggered daily at 09:00 and 14:00 Asia/Tashkent to post 1 fresh real media news item."""
+        logger.info("⏰ Daily real media news job (09:00/14:00 Asia/Tashkent) triggered...")
+        await self.publish_next_media_news(days=7, use_ai=True)
+
+    async def publish_next_media_news(
+        self,
+        *,
+        days: int = 7,
+        use_ai: bool = True,
+        url_fetcher: Optional[UrlFetcher] = None,
+    ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+        """Fetch 1 unsent real AI media news item, translate via Gemini if English, and send to channel safely."""
+        try:
+            seen_urls: set[str] = set(self._sent_media_urls_mem)
+            if hasattr(self.db, "get_sent_media_news_urls"):
+                seen_urls |= self.db.get_sent_media_news_urls()
+
+            items = await fetch_media_news_items(
+                days=days,
+                limit=1,
+                url_fetcher=url_fetcher,
+                enrich_media=True,
+                exclude_urls=seen_urls,
+            )
+            if not items:
+                msg = "Yangi (hali yuborilmagan) real media yangilik topilmadi."
+                logger.info(f"ℹ️ Media news skipped: {msg}")
+                return False, msg, None
+
+            item = items[0]
+            gen = getattr(self.assistant, "generator", None) if use_ai else None
+            post_html = await prepare_real_news_post_html(item, generator=gen)
+
+            chan = self._resolve_special_channel()
+            chan_str = str(chan).strip()
+            target_chan: int | str = int(chan_str) if chan_str.lstrip("-").isdigit() else chan_str
+
+            sent_kind, sent_msg = await send_news_media_post(
+                self.bot,
+                target_chan,
+                post_html,
+                media_url=item.media_url,
+                media_type=item.media_type,
+                thumbnail_url=item.thumbnail_url,
+                duration_seconds=item.duration_seconds,
+                article_url=item.url,
+            )
+
+            norm_u = (
+                self.db.normalize_media_news_url(item.url)
+                if hasattr(self.db, "normalize_media_news_url")
+                else item.url.strip().lower()
+            )
+            if norm_u:
+                self._sent_media_urls_mem.add(norm_u)
+            if hasattr(self.db, "record_sent_media_news"):
+                self.db.record_sent_media_news(
+                    url=item.url,
+                    title=item.title,
+                    source_name=item.source_name,
+                    media_type=sent_kind,
+                    channel_id=str(chan),
+                    message_id=getattr(sent_msg, "message_id", None),
+                )
+
+            logger.info(
+                f"📰 Real media news sent to {chan} ({sent_kind}): {item.title[:80]} [{item.source_name}]"
+            )
+            return True, f"✅ Real media yangilik ({sent_kind}) kanalga yuborildi!", {
+                "title": item.title,
+                "url": item.url,
+                "source_name": item.source_name,
+                "media_type": sent_kind,
+                "html": post_html,
+                "channel": chan,
+            }
+        except Exception as exc:
+            err_text = str(exc)
+            logger.warning(f"⚠️ Scheduled media news job failed (skipped safely): {err_text}")
+            return False, f"Xatolik (ötkazib yuborildi): {err_text}", None
 
     async def _auto_db_backup_job(self) -> None:
         """Triggered Mon/Wed/Fri/Sun at 23:30 Asia/Tashkent to send an SQLite snapshot to ADMIN_ID."""

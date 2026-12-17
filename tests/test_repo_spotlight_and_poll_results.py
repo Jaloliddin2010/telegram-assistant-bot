@@ -210,6 +210,8 @@ async def test_scheduler_registers_all_six_jobs_including_friday_repo(tmp_path: 
             "weekly_poll_saturday_1900",
             "weekly_github_repo_spotlight",
             "auto_db_backup_2330",
+            "daily_media_news_0900",
+            "daily_media_news_1400",
         }
         f_repo = {f.name: str(f) for f in jobs["weekly_github_repo_spotlight"].trigger.fields}
         f_bak = {f.name: str(f) for f in jobs["auto_db_backup_2330"].trigger.fields}

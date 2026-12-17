@@ -37,7 +37,7 @@ from assistant.html_formatter import (
     validate_unified_brand_post,
 )
 from assistant.media_sender import send_news_media_post
-from assistant.news_fetcher import fetch_media_news_items, format_real_news_post_html
+from assistant.news_fetcher import fetch_media_news_items, prepare_real_news_post_html
 from assistant.polls import format_poll_preview_html, format_poll_results_html
 from assistant.scheduler import DailyChannelScheduler, build_special_hitl_keyboard
 from assistant.service import Assistant
@@ -1309,17 +1309,18 @@ def build_router(
             parse_mode="HTML",
         )
         try:
-            items = await fetch_media_news_items(days=7, limit=1, enrich_media=True)
+            seen_urls = db.get_sent_media_news_urls() if publish_to_channel and hasattr(db, "get_sent_media_news_urls") else set()
+            items = await fetch_media_news_items(days=7, limit=1, enrich_media=True, exclude_urls=seen_urls)
             if not items:
                 await wait_msg.edit_text(
-                    to_new_uzbek_alphabet("⚠️ Oxirgi 7 kunda real RSS manbalardan yangilik topilmadi."),
+                    to_new_uzbek_alphabet("⚠️ Oxirgi 7 kunda real RSS manbalardan yangi yangilik topilmadi."),
                     parse_mode="HTML",
                 )
                 return
 
             item = items[0]
-            post_html = format_real_news_post_html(item)
-            sent_kind, _ = await send_news_media_post(
+            post_html = await prepare_real_news_post_html(item, generator=getattr(assistant, "generator", None))
+            sent_kind, sent_msg = await send_news_media_post(
                 bot,
                 target_chat,
                 post_html,
@@ -1329,6 +1330,15 @@ def build_router(
                 duration_seconds=item.duration_seconds,
                 article_url=item.url,
             )
+            if publish_to_channel and hasattr(db, "record_sent_media_news"):
+                db.record_sent_media_news(
+                    url=item.url,
+                    title=item.title,
+                    source_name=item.source_name,
+                    media_type=sent_kind,
+                    channel_id=str(target_chat),
+                    message_id=getattr(sent_msg, "message_id", None),
+                )
             dest_label = "kanalga yuborildi" if publish_to_channel else "preview yuborildi"
             await wait_msg.edit_text(
                 to_new_uzbek_alphabet(

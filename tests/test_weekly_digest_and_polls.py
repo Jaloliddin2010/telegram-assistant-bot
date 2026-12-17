@@ -138,7 +138,7 @@ def _make_sample_atom(now_utc: datetime) -> str:
 
 def test_seven_categories_and_verified_sources_including_six_required():
     assert len(DIGEST_CATEGORIES) == 7
-    assert len(NEWS_SOURCES) == 27
+    assert len(NEWS_SOURCES) == 34
 
     cat_keys = {c.key for c in DIGEST_CATEGORIES}
     assert cat_keys == {"models", "agents", "rag", "mcp_tools", "inference", "open_weight", "dev_tools"}
@@ -219,7 +219,7 @@ async def test_news_fetcher_filters_recent_and_handles_failures_gracefully():
         return 503, "", "text/plain"
 
     report = await fetch_weekly_ai_news(days=7, url_fetcher=fake_fetcher, now_dt=now_utc)
-    assert report.total_sources == 27
+    assert report.total_sources == 34
     assert report.ok_sources == 5
     assert report.total_items == 5
 
@@ -235,7 +235,7 @@ async def test_news_fetcher_filters_recent_and_handles_failures_gracefully():
 
     ctx = report.to_prompt_context()
     assert "4–5 ta sara yangilik" in ctx.lower()
-    assert "5/27" in ctx
+    assert "5/34" in ctx
 
     fallback_html = build_digest_fallback_html(1, report)
     ok, validated, issues = validate_weekly_digest_html(fallback_html, digest_number=1)
@@ -687,6 +687,8 @@ async def test_scheduler_registers_all_five_jobs_and_preserves_existing_progress
             "weekly_poll_saturday_1900",
             "weekly_github_repo_spotlight",
             "auto_db_backup_2330",
+            "daily_media_news_0900",
+            "daily_media_news_1400",
         }
         f_daily = {f.name: str(f) for f in jobs["daily_channel_post_2000"].trigger.fields}
         f_spec = {f.name: str(f) for f in jobs["december_special_post_2300"].trigger.fields}

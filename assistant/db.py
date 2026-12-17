@@ -14,6 +14,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from assistant.html_formatter import (
     format_code_block,
@@ -1355,6 +1356,19 @@ class ContentQueueDB:
                     recorded_at TEXT NOT NULL
                 );
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS sent_media_news (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    normalized_url TEXT UNIQUE NOT NULL,
+                    original_url TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    source_name TEXT NOT NULL,
+                    media_type TEXT,
+                    channel_id TEXT,
+                    message_id INTEGER,
+                    sent_at TEXT NOT NULL
+                );
+            """)
             # Non-destructive upgrade for pre-existing channel_polls tables
             cp_cols = {
                 row[1]
@@ -2403,6 +2417,94 @@ class ContentQueueDB:
             "top_tags_scope": top_tags_scope,
             "subscriber_snapshot": self.get_latest_subscriber_snapshot(),
         }
+
+    # --- Sent Media News URL Deduplication (09:00 / 14:00 & /news_media send) ---
+
+    @staticmethod
+    def normalize_media_news_url(url: str) -> str:
+        """Canonicalize a news URL while keeping essential video IDs such as YouTube ?v=."""
+        raw = (url or "").strip()
+        if not raw:
+            return ""
+        parsed = urlparse(raw)
+        keep_params = []
+        for k, v in parse_qsl(parsed.query, keep_blank_values=False):
+            kl = k.lower()
+            if kl.startswith("utm_") or kl in ("fbclid", "gclid", "si", "mc_cid", "mc_eid", "ref", "source"):
+                continue
+            keep_params.append((kl, v))
+        cleaned_query = urlencode(sorted(keep_params))
+        cleaned_path = parsed.path.rstrip("/")
+        return urlunparse((
+            parsed.scheme.lower(),
+            parsed.netloc.lower(),
+            cleaned_path,
+            "",
+            cleaned_query,
+            "",
+        ))
+
+    def get_sent_media_news_urls(self) -> set[str]:
+        """Return normalized URLs of already-sent media news items."""
+        with closing(self._get_connection()) as conn:
+            tables = {
+                row[0]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table';").fetchall()
+            }
+            if "sent_media_news" not in tables:
+                return set()
+            rows = conn.execute("SELECT normalized_url FROM sent_media_news").fetchall()
+            return {str(r[0]) for r in rows if r[0]}
+
+    def is_media_news_sent(self, url: str) -> bool:
+        """Return True if normalized news URL has already been sent."""
+        norm = self.normalize_media_news_url(url)
+        if not norm:
+            return False
+        with closing(self._get_connection()) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM sent_media_news WHERE normalized_url = ? LIMIT 1",
+                (norm,),
+            ).fetchone()
+            return row is not None
+
+    def record_sent_media_news(
+        self,
+        *,
+        url: str,
+        title: str,
+        source_name: str,
+        media_type: Optional[str] = None,
+        channel_id: Optional[str] = None,
+        message_id: Optional[int] = None,
+    ) -> bool:
+        """Atomically persist a sent media news URL; returns False if duplicate."""
+        norm = self.normalize_media_news_url(url)
+        if not norm:
+            return False
+        now_str = self._now_tashkent_str()
+        with closing(self._get_connection()) as conn:
+            cursor = conn.execute(
+                """
+                INSERT OR IGNORE INTO sent_media_news (
+                    normalized_url, original_url, title, source_name,
+                    media_type, channel_id, message_id, sent_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    norm,
+                    url.strip(),
+                    title.strip(),
+                    source_name.strip(),
+                    media_type,
+                    str(channel_id) if channel_id is not None else None,
+                    int(message_id) if isinstance(message_id, int) else None,
+                    now_str,
+                ),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
 
     def get_backup_stats(self) -> Dict[str, int]:
         """Return queue and special schedule counts from the active database."""
