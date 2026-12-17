@@ -76,6 +76,29 @@ UZ_AI_KEYWORDS: Tuple[str, ...] = (
     "neyrotarmoqlar",
     "mashinaviy o'qitish",
     "deep learning",
+    "dasturlash",
+    "dasturchi",
+    "backend",
+    "frontend",
+    "devops",
+    "cloud",
+    "server",
+    "api",
+    "github",
+    "kiberxavfsizlik",
+    "cybersecurity",
+    "fintex",
+    "fintech",
+    "startap",
+    "startup",
+    "raqamli",
+    "it park",
+    "ит",
+    "программирование",
+    "кибербезопасность",
+    "стартап",
+    "облако",
+    "it",
 )
 
 
@@ -419,7 +442,36 @@ MEDIA_NEWS_SOURCES: Tuple[SourceConfig, ...] = (
         url="https://rss.arxiv.org/rss/cs.AI",
         kind="rss",
     ),
-    # Uzbekistan general news RSS feeds (strictly AI-keyword filtered)
+    # Global IT & software engineering feeds (unfiltered)
+    SourceConfig(
+        key="github_blog",
+        category="dev_tools",
+        name="The GitHub Blog",
+        url="https://github.blog/feed/",
+        kind="rss",
+    ),
+    SourceConfig(
+        key="cloudflare_blog",
+        category="inference",
+        name="The Cloudflare Blog",
+        url="https://blog.cloudflare.com/rss/",
+        kind="rss",
+    ),
+    SourceConfig(
+        key="stackoverflow_blog",
+        category="dev_tools",
+        name="Stack Overflow Blog",
+        url="https://stackoverflow.blog/feed/",
+        kind="rss",
+    ),
+    SourceConfig(
+        key="meta_engineering",
+        category="inference",
+        name="Engineering at Meta",
+        url="https://engineering.fb.com/feed/",
+        kind="rss",
+    ),
+    # Uzbekistan general news & IT RSS feeds (strictly AI+IT keyword filtered)
     SourceConfig(
         key="kun_uz",
         category="models",
@@ -444,6 +496,14 @@ MEDIA_NEWS_SOURCES: Tuple[SourceConfig, ...] = (
         url="https://www.gazeta.uz/ru/rss/",
         kind="rss",
         fallback_url="https://www.gazeta.uz/oz/rss/",
+        keywords_filter=UZ_AI_KEYWORDS,
+    ),
+    SourceConfig(
+        key="spot_uz",
+        category="dev_tools",
+        name="Spot.uz",
+        url="https://www.spot.uz/ru/rss/",
+        kind="rss",
         keywords_filter=UZ_AI_KEYWORDS,
     ),
 )

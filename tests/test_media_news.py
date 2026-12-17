@@ -599,3 +599,78 @@ async def test_scheduler_registers_0900_1400_and_deduplicates_sent_urls(tmp_path
     assert db.is_media_news_sent("https://www.youtube.com/watch?v=vidAAA") is True
     assert db.is_media_news_sent("https://www.youtube.com/watch?v=vidBBB") is False
 
+
+@pytest.mark.asyncio
+async def test_global_it_feeds_spot_uz_filtering_boundaries_and_ru_translation():
+    urls = {s.url for s in MEDIA_NEWS_SOURCES}
+    by_key = {s.key: s for s in MEDIA_NEWS_SOURCES}
+    for required in (
+        "https://github.blog/feed/",
+        "https://blog.cloudflare.com/rss/",
+        "https://stackoverflow.blog/feed/",
+        "https://engineering.fb.com/feed/",
+        "https://www.spot.uz/ru/rss/",
+    ):
+        assert required in urls
+
+    assert by_key["github_blog"].keywords_filter == ()
+    assert by_key["cloudflare_blog"].keywords_filter == ()
+    assert by_key["stackoverflow_blog"].keywords_filter == ()
+    assert by_key["meta_engineering"].keywords_filter == ()
+    assert by_key["spot_uz"].keywords_filter == UZ_AI_KEYWORDS
+
+    # Word-boundary checks for short IT/ИТ/API tokens and expanded AI+IT keywords
+    for should_match in (
+        "O'zbekistonda IT Park rezidentlari soni oshdi",
+        "Yangi backend va DevOps dasturchilar jamoasi",
+        "Kiberxavfsizlik va cloud server infratuzilmasi",
+        "Startap va fintex loyihalar uchun ochiq API",
+        "Развитие ИТ и стартап экосистемы в Ташкенте",
+        "Курсы программирование и кибербезопасность в облако",
+        "Frontend hamda GitHub Actions avtomatlashtirish",
+    ):
+        assert matches_keywords(should_match, UZ_AI_KEYWORDS) is True, should_match
+
+    for should_reject in (
+        "Kredit va iqtisodiyot bo'yicha yig'ilish o'tkazildi",
+        "Официальный визит и развитие кредитования",
+        "Rapid capital growth in agriculture",
+        "Xitoy bilan savdo aylanmasi oshdi",
+    ):
+        assert matches_keywords(should_reject, UZ_AI_KEYWORDS) is False, should_reject
+
+    # Spot.uz Russian feed keeps IT items, rejects non-IT items, and translates RU -> New Uzbek via Gemini
+    now = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    recent = (now - timedelta(hours=2)).strftime("%a, %d %b %Y %H:%M:%S +0000")
+    spot_rss = f"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>Spot.uz</title>
+      <item>
+        <title>Официальный визит делегации и рост кредитов</title>
+        <link>https://www.spot.uz/ru/2026/12/18/non-it/</link>
+        <description>Экономика и банковский кредит.</description>
+        <pubDate>{recent}</pubDate>
+      </item>
+      <item>
+        <title>Резиденты IT Park запустили облачный стартап на базе API</title>
+        <link>https://www.spot.uz/ru/2026/12/18/it-startup/</link>
+        <description>Новый финтех-сервис для бизнеса.</description>
+        <pubDate>{recent}</pubDate>
+      </item>
+    </channel></rss>"""
+    kept = _parse_rss_or_atom(spot_rss, by_key["spot_uz"], now - timedelta(days=7), max_items=10)
+    assert len(kept) == 1
+    assert kept[0].url == "https://www.spot.uz/ru/2026/12/18/it-startup/"
+
+    gen = FakeGenerator(responses=[
+        '{"title": "IT Park rezidentlari API asosidagi cloud startapini ishga tushirdi", '
+        '"summary": "Biznes uchun yangi fintex xizmati taqdim etildi."}'
+    ])
+    html_spot = await prepare_real_news_post_html(kept[0], generator=gen)
+    assert len(gen.calls) == 1
+    assert "<code>" not in html_spot
+    assert "<pre>" not in html_spot
+    assert "<b>IT Park rezidentlari API asosidagi cloud startapini işga tuşirdi</b>" in html_spot
+    assert "Biznes uçun yangi fintex xizmati taqdim etildi." in html_spot
+    assert '<a href="https://www.spot.uz/ru/2026/12/18/it-startup/">Manba</a>' in html_spot
+    assert check_new_uzbek_alphabet_issues(html_spot) == []
+
