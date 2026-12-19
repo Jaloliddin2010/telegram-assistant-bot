@@ -1369,6 +1369,22 @@ class ContentQueueDB:
                     sent_at TEXT NOT NULL
                 );
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS owner_questions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    connection_id TEXT NOT NULL,
+                    chat_id INTEGER NOT NULL,
+                    hist_key TEXT NOT NULL,
+                    client_name TEXT NOT NULL,
+                    client_username TEXT,
+                    question TEXT NOT NULL,
+                    owner_message_id INTEGER,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    answer TEXT,
+                    created_at TEXT NOT NULL,
+                    answered_at TEXT
+                );
+            """)
             # Non-destructive upgrade for pre-existing channel_polls tables
             cp_cols = {
                 row[1]
@@ -2531,6 +2547,84 @@ class ContentQueueDB:
             )
             conn.commit()
             return cursor.rowcount > 0
+
+    def create_owner_question(
+        self,
+        *,
+        connection_id: str,
+        chat_id: int,
+        hist_key: str,
+        client_name: str,
+        client_username: Optional[str],
+        question: str,
+    ) -> int:
+        """Persist a new client question escalated to OWNER_ID and return its request_id."""
+        now_str = self._now_tashkent_str()
+        with closing(self._get_connection()) as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO owner_questions (
+                    connection_id, chat_id, hist_key, client_name,
+                    client_username, question, status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
+                """,
+                (
+                    connection_id,
+                    int(chat_id),
+                    hist_key,
+                    client_name.strip() or "Foydalanuvchi",
+                    client_username.strip().lstrip("@") if client_username else None,
+                    question.strip(),
+                    now_str,
+                ),
+            )
+            conn.commit()
+            return int(cursor.lastrowid)
+
+    def set_owner_question_message_id(self, request_id: int, owner_message_id: int) -> None:
+        """Attach the Telegram message_id sent to OWNER_ID for reply matching."""
+        with closing(self._get_connection()) as conn:
+            conn.execute(
+                "UPDATE owner_questions SET owner_message_id = ? WHERE id = ?",
+                (int(owner_message_id), int(request_id)),
+            )
+            conn.commit()
+
+    def get_owner_question_by_reply(
+        self,
+        *,
+        owner_message_id: Optional[int] = None,
+        request_id: Optional[int] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Look up an escalated owner question by owner_message_id or fallback request_id."""
+        with closing(self._get_connection()) as conn:
+            row = None
+            if owner_message_id is not None:
+                row = conn.execute(
+                    "SELECT * FROM owner_questions WHERE owner_message_id = ? ORDER BY id DESC LIMIT 1",
+                    (int(owner_message_id),),
+                ).fetchone()
+            if row is None and request_id is not None:
+                row = conn.execute(
+                    "SELECT * FROM owner_questions WHERE id = ? LIMIT 1",
+                    (int(request_id),),
+                ).fetchone()
+            return dict(row) if row is not None else None
+
+    def mark_owner_question_answered(self, request_id: int, answer: str) -> None:
+        """Mark an escalated question as answered with the owner's reply."""
+        now_str = self._now_tashkent_str()
+        with closing(self._get_connection()) as conn:
+            conn.execute(
+                """
+                UPDATE owner_questions
+                SET status = 'answered', answer = ?, answered_at = ?
+                WHERE id = ?
+                """,
+                (answer.strip(), now_str, int(request_id)),
+            )
+            conn.commit()
 
     def get_backup_stats(self) -> Dict[str, int]:
         """Return queue and special schedule counts from the active database."""

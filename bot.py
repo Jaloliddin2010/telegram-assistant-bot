@@ -154,10 +154,10 @@ async def run_bot(settings: Settings) -> int:
     bot = Bot(token=settings.bot_token)
     dp = Dispatcher()
 
-    assistant = build_assistant(settings)
     db_path = settings.resolved_db_path
     ensure_private_dir(db_path.parent)
     queue_db = ContentQueueDB(db_path)
+    assistant = build_assistant(settings, db=queue_db)
     scheduler = DailyChannelScheduler(bot, assistant, settings.owner_id, db=queue_db)
     scheduler.start()
 

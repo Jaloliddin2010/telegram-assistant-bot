@@ -17,6 +17,7 @@ from aiogram.exceptions import TelegramAPIError
 
 from assistant.alerts import AdminAlertManager, classify_gemini_alert_type
 from assistant.config import Settings
+from assistant.db import ContentQueueDB
 from assistant.gemini_client import (
     GeminiAuthError,
     GeminiClient,
@@ -28,6 +29,7 @@ from assistant.gemini_client import (
 from assistant.html_formatter import to_new_uzbek_alphabet
 from assistant.language import detect_language
 from assistant.prompts import (
+    ASK_OWNER_TOKEN,
     SKIP_TOKEN,
     build_channel_post_prompt,
     build_comment_reply_prompt,
@@ -64,6 +66,7 @@ class Outcome(str, Enum):
     debounced = "debounced"
     paused = "paused"
     limited = "limited"
+    asked_owner = "asked_owner"
     skipped = "skipped"
     permission_denied = "permission_denied"
     error = "error"
@@ -153,6 +156,24 @@ def enforce_new_uzbek_post_processing(text: str, *, preserve_fenced_markdown: bo
     return to_new_uzbek_alphabet(text, preserve_fenced_markdown=preserve_fenced_markdown)
 
 
+_REQUEST_ID_RE = re.compile(r"#(\d+)")
+
+
+def _extract_request_id(text: str) -> Optional[int]:
+    if not text:
+        return None
+    m = _REQUEST_ID_RE.search(text)
+    return int(m.group(1)) if m else None
+
+
+def _holding_reply_for_language(lang: Optional[str]) -> str:
+    if lang == "ru":
+        return "Сейчас уточню точный ответ и напишу вам."
+    if lang == "en":
+        return "I'll check the exact answer and get back to you shortly."
+    return "Hozir aniq javobini tekşirib, sizga yozaman."
+
+
 class Assistant:
     def __init__(
         self,
@@ -162,12 +183,14 @@ class Assistant:
         clock: Callable[[], float] = time.time,
         preview_sink: Callable[[Preview], None] = print_preview,
         sleep: Callable[[float], Any] = asyncio.sleep,
+        db: Optional[ContentQueueDB] = None,
     ):
         self.settings = settings
         self.generator = generator
         self.clock = clock
         self.preview_sink = preview_sink
         self._sleep = sleep
+        self.db = db
 
         data_dir = ensure_private_dir(settings.data_dir)
         self.history = HistoryStore(data_dir / "history.json", settings.history_limit)
@@ -194,6 +217,11 @@ class Assistant:
             clock=self.clock,
             secrets=(settings.gemini_api_key, settings.bot_token),
         )
+
+    def _get_db(self) -> ContentQueueDB:
+        if self.db is None:
+            self.db = ContentQueueDB(self.settings.resolved_db_path)
+        return self.db
 
     def _get_lock(self, chat_id: int) -> asyncio.Lock:
         if chat_id not in self.chat_locks:
@@ -646,7 +674,20 @@ class Assistant:
                 logger.error(f"Unexpected generation error: {e}")
                 return self._record_outcome(Outcome.error)
 
-            # 10. Check if skipped
+            # 10. Check if Gemini escalated to owner or skipped
+            if reply and ASK_OWNER_TOKEN in reply:
+                return await self._escalate_to_owner(
+                    bot=bot,
+                    conn_id=conn_id,
+                    chat_id=chat_id,
+                    chat_name=chat_name,
+                    hist_key=hist_key,
+                    from_user=from_user,
+                    incoming_text=incoming_text,
+                    lang=lang,
+                    now=now,
+                )
+
             if not reply or reply.strip() == SKIP_TOKEN:
                 return self._record_outcome(Outcome.skipped)
 
@@ -726,6 +767,143 @@ class Assistant:
             )
             await self._notify_lead(bot, preview, from_user)
             return self._record_outcome(Outcome.sent)
+
+    async def _escalate_to_owner(
+        self,
+        *,
+        bot: Any,
+        conn_id: str,
+        chat_id: int,
+        chat_name: str,
+        hist_key: str,
+        from_user: Any,
+        incoming_text: str,
+        lang: Optional[str],
+        now: float,
+    ) -> Outcome:
+        db = self._get_db()
+        client_username = getattr(from_user, "username", None) if from_user else None
+        client_first_name = getattr(from_user, "first_name", None) if from_user else None
+        client_name = client_first_name or chat_name or "Foydalanuvchi"
+        client_label = f"@{client_username}" if client_username else client_name
+
+        request_id = db.create_owner_question(
+            connection_id=conn_id,
+            chat_id=chat_id,
+            hist_key=hist_key,
+            client_name=client_name,
+            client_username=client_username,
+            question=incoming_text,
+        )
+        holding_text = _holding_reply_for_language(lang)
+        owner_prompt = (
+            f"❓ Mijoz savoli (#{request_id}, {client_label}): {incoming_text}\n\n"
+            "Şu xabarga reply qilib javob yozing — men mijozga yetkazaman."
+        )
+
+        try:
+            owner_msg = await bot.send_message(
+                chat_id=self.settings.owner_id,
+                text=owner_prompt,
+            )
+            owner_msg_id = getattr(owner_msg, "message_id", None)
+            if isinstance(owner_msg_id, int):
+                db.set_owner_question_message_id(request_id, owner_msg_id)
+        except Exception as e:
+            logger.error(f"Failed sending ASK_OWNER prompt #{request_id} to owner: {e}")
+
+        preview = Preview(
+            connection_id=conn_id,
+            chat_id=chat_id,
+            chat_name=chat_name,
+            language=lang,
+            incoming=incoming_text,
+            reply=holding_text,
+            note=f"Escalated to owner (#{request_id}).",
+        )
+
+        if not self.settings.auto_send:
+            self.preview_sink(preview)
+            self._append_preview_file(preview)
+            return self._record_outcome(Outcome.asked_owner)
+
+        cur_now = self.clock()
+        if self.takeovers.get(chat_id, 0.0) > cur_now:
+            preview.note = f"Escalated to owner (#{request_id}); owner became active, holding reply suppressed."
+            self.preview_sink(preview)
+            return self._record_outcome(Outcome.owner_active)
+
+        if self.state.paused:
+            preview.note = f"Escalated to owner (#{request_id}); bot paused, holding reply suppressed."
+            self.preview_sink(preview)
+            return self._record_outcome(Outcome.paused)
+
+        try:
+            await bot.send_message(
+                chat_id=chat_id,
+                text=holding_text,
+                business_connection_id=conn_id,
+            )
+            self.history.add(
+                hist_key,
+                role="owner",
+                name="You",
+                text=holding_text,
+                lang=lang,
+                ts=cur_now,
+            )
+        except TelegramAPIError as e:
+            logger.error(f"Telegram API error sending holding reply to chat {chat_id}: {e}")
+
+        return self._record_outcome(Outcome.asked_owner)
+
+    async def forward_owner_answer(
+        self,
+        bot: Any,
+        *,
+        reply_to_message_id: Optional[int],
+        reply_to_text: str,
+        answer_text: str,
+    ) -> tuple[bool, str]:
+        """Forward OWNER_ID's reply to the escalated client chat and record it in history."""
+        cleaned = (answer_text or "").strip()
+        if not cleaned:
+            return False, ""
+
+        db = self._get_db()
+        question = db.get_owner_question_by_reply(
+            owner_message_id=reply_to_message_id,
+            request_id=_extract_request_id(reply_to_text),
+        )
+        if question is None:
+            return False, ""
+
+        if question.get("status") == "answered":
+            return True, f"ℹ️ Savol #{question['id']} ga avval javob yuborilgan."
+
+        try:
+            chunk_size = 4000
+            for i in range(0, len(cleaned), chunk_size):
+                chunk = cleaned[i : i + chunk_size]
+                await bot.send_message(
+                    chat_id=int(question["chat_id"]),
+                    text=chunk,
+                    business_connection_id=str(question["connection_id"]),
+                )
+        except TelegramAPIError as e:
+            logger.error(f"Failed forwarding owner answer #{question['id']} to client: {e}")
+            return True, f"⚠️ Javobni mijozga yuborib bölmadi: {e}"
+
+        self.history.add(
+            str(question["hist_key"]),
+            role="owner",
+            name="You",
+            text=cleaned,
+            lang=detect_language(cleaned),
+            ts=self.clock(),
+        )
+        db.mark_owner_question_answered(int(question["id"]), cleaned)
+        return True, "✅ Javob mijozga yuborildi."
 
     def pause(self) -> None:
         self.cancel_all_debounces()

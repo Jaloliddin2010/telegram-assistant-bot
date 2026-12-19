@@ -126,6 +126,8 @@ def build_router(
     router = Router()
     owner_id = assistant.settings.owner_id
     db = queue_db or (scheduler.db if scheduler else ContentQueueDB())
+    if (queue_db is not None or scheduler is not None) and assistant.db is None:
+        assistant.db = db
     preview_media_seen_urls: set[str] = set()
     preview_media_last_source: str | None = None
 
@@ -1661,7 +1663,31 @@ def build_router(
                     pass
             await callback.answer("Bekor qilindi.")
 
-    # 6. Channel Discussion Group Comment Replies
+    # 6. Owner reply to an escalated [[ASK_OWNER]] client question
+    @router.message(
+        F.chat.type == "private",
+        F.from_user.id == owner_id,
+        F.reply_to_message,
+        F.text,
+    )
+    async def handle_owner_question_reply(message: Message, bot: Any) -> None:
+        text = (message.text or "").strip()
+        if not text or text.startswith("/"):
+            return
+        reply_msg = message.reply_to_message
+        if not reply_msg:
+            return
+        reply_text = reply_msg.text or reply_msg.caption or ""
+        handled, feedback = await assistant.forward_owner_answer(
+            bot,
+            reply_to_message_id=reply_msg.message_id,
+            reply_to_text=reply_text,
+            answer_text=text,
+        )
+        if handled and feedback:
+            await message.answer(feedback)
+
+    # 7. Channel Discussion Group Comment Replies
     @router.message(F.chat.type.in_({"group", "supergroup"}), F.from_user, ~F.from_user.is_bot)
     async def handle_discussion_comment(message: Message) -> None:
         if not assistant.channel_store.reply_comments:

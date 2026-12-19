@@ -22,6 +22,8 @@ UZ_LATIN_WORDS = {
     "hozir", "keyin", "men", "sen", "siz", "biz", "ular", "assalomu",
     "alaykum", "vaalaykum", "nega", "qachon", "boshmisan", "boshamisan",
     "tushundim", "boldi", "uchrashamizmi", "qilyapsan", "kelyapsan",
+    "aniq", "narx", "narxi", "necha", "nech", "pul", "qancha", "qanca",
+    "kered", "kerek", "bosa", "qvosz", "qalesz", "qalesiz",
 }
 
 UZ_SUFFIXES = (
