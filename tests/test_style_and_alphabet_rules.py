@@ -251,3 +251,27 @@ async def test_channel_post_code_block_is_optional_for_analysis_and_auto_schedul
     sent_html = bot.send_message.call_args_list[0].kwargs["text"]
     assert "<pre>" not in sent_html
     assert check_new_uzbek_alphabet_issues(sent_html) == []
+
+
+def test_dm_system_prompt_understands_typos_slang_and_dialects():
+    prompt = build_system_prompt("Ism: Jaloliddin", "2026-12-19 22:40:00")
+    for sample in (
+        "kn",
+        "shudna",
+        "yzoadi",
+        "kk",
+        "hm",
+        "qvosz",
+        "nm",
+        "bosa",
+        "qachon bosa",
+        "salom qalesz",
+        "bot kered",
+        "nech pul",
+    ):
+        assert sample in prompt, f"Missing shorthand example: {sample}"
+    assert "tushunmadim" in prompt.lower()
+    assert "tuşunmadim" in prompt.lower()
+    assert "latin or cyrillic" in prompt.lower()
+    assert "dialect" in prompt.lower()
+    assert STYLE_AND_ALPHABET_RULES in prompt
