@@ -36,6 +36,7 @@ def test_default_settings_and_env_example():
     assert settings.owner_takeover_minutes == 15.0
     assert settings.owner_takeover_seconds is None
     assert settings.resolved_owner_takeover_seconds == 900.0
+    assert settings.debounce_seconds == 1.0
     assert settings.history_limit == 30
 
 
@@ -193,6 +194,35 @@ def test_owner_takeover_float_and_seconds_override(monkeypatch):
             load_settings(source={**base, "OWNER_TAKEOVER_MINUTES": bad})
         with pytest.raises(ConfigError, match="OWNER_TAKEOVER_SECONDS"):
             load_settings(source={**base, "OWNER_TAKEOVER_SECONDS": bad})
+
+
+def test_debounce_seconds_float_validation(monkeypatch):
+    """DEBOUNCE_SECONDS defaults to 1.0 float and validates invalid/negative values."""
+    base = {
+        "TELEGRAM_BOT_TOKEN": "123:env_token",
+        "OWNER_ID": "456",
+    }
+
+    s_default = load_settings(source=base)
+    assert s_default.debounce_seconds == 1.0
+    assert isinstance(s_default.debounce_seconds, float)
+
+    s_custom = load_settings(source={**base, "DEBOUNCE_SECONDS": "1.5"})
+    assert s_custom.debounce_seconds == 1.5
+
+    s_zero = load_settings(source={**base, "DEBOUNCE_SECONDS": "0"})
+    assert s_zero.debounce_seconds == 0.0
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:token")
+    monkeypatch.setenv("OWNER_ID", "456")
+    monkeypatch.setenv("DEBOUNCE_SECONDS", "1.0")
+    s_proc = settings_from_process_env()
+    assert s_proc.debounce_seconds == 1.0
+    assert "DEBOUNCE_SECONDS" not in os.environ
+
+    for bad in ("abc", "-0.5", "nan", "inf"):
+        with pytest.raises(ConfigError, match="DEBOUNCE_SECONDS"):
+            load_settings(source={**base, "DEBOUNCE_SECONDS": bad})
 
 
 def test_prompt_injection_sanitization():

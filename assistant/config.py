@@ -31,6 +31,7 @@ SETTING_KEYS = [
     "LIMIT_COOLDOWN_MINUTES",
     "OWNER_TAKEOVER_MINUTES",
     "OWNER_TAKEOVER_SECONDS",
+    "DEBOUNCE_SECONDS",
     "HISTORY_LIMIT",
     "DATA_DIR",
     "DB_PATH",
@@ -60,6 +61,7 @@ class Settings:
     limit_cooldown_minutes: int = 30
     owner_takeover_minutes: float = 15.0
     owner_takeover_seconds: Optional[float] = None
+    debounce_seconds: float = 1.0
     history_limit: int = 30
     data_dir: Path = field(default_factory=lambda: Path("data"))
     db_path: Optional[Path] = None
@@ -243,6 +245,13 @@ def load_settings(
             0.0,
             exclusive_min=True,
         )
+    debounce_seconds = _parse_float(
+        "DEBOUNCE_SECONDS",
+        raw.get("DEBOUNCE_SECONDS"),
+        1.0,
+        loc,
+        0.0,
+    )
     history_limit = _parse_int("HISTORY_LIMIT", raw.get("HISTORY_LIMIT"), 30, loc, 1)
 
     # 6. Paths & Channel
@@ -275,6 +284,7 @@ def load_settings(
         limit_cooldown_minutes=limit_cooldown,
         owner_takeover_minutes=owner_takeover,
         owner_takeover_seconds=owner_takeover_seconds,
+        debounce_seconds=debounce_seconds,
         history_limit=history_limit,
         data_dir=data_dir,
         db_path=db_path,

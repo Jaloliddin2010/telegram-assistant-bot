@@ -61,6 +61,7 @@ class Outcome(str, Enum):
     unsupported = "unsupported"
     owner_message = "owner_message"
     owner_active = "owner_active"
+    debounced = "debounced"
     paused = "paused"
     limited = "limited"
     skipped = "skipped"
@@ -160,11 +161,13 @@ class Assistant:
         *,
         clock: Callable[[], float] = time.time,
         preview_sink: Callable[[Preview], None] = print_preview,
+        sleep: Callable[[float], Any] = asyncio.sleep,
     ):
         self.settings = settings
         self.generator = generator
         self.clock = clock
         self.preview_sink = preview_sink
+        self._sleep = sleep
 
         data_dir = ensure_private_dir(settings.data_dir)
         self.history = HistoryStore(data_dir / "history.json", settings.history_limit)
@@ -182,6 +185,7 @@ class Assistant:
         self.outcomes: Deque[Outcome] = deque(maxlen=100)
         self.takeovers: Dict[int, float] = {}
         self.chat_locks: Dict[int, asyncio.Lock] = {}
+        self._debounce_seq: Dict[str, int] = {}
         self.last_error_notification: float = 0.0
         self.alerts = AdminAlertManager(
             settings.owner_id,
@@ -427,6 +431,7 @@ class Assistant:
 
         # 6. Check if message is from owner
         if sender_id == self.settings.owner_id:
+            self._debounce_seq[hist_key] = self._debounce_seq.get(hist_key, 0) + 1
             self.history.add(
                 hist_key,
                 role="owner",
@@ -454,7 +459,26 @@ class Assistant:
             ts=now,
         )
 
-        # 8. Check blocks inside chat lock
+        # 8. Fast-path block checks before waiting on debounce
+        if self.state.paused:
+            return self._record_outcome(Outcome.paused)
+
+        if self.state.limit_until > now:
+            return self._record_outcome(Outcome.limited)
+
+        if self.takeovers.get(chat_id, 0.0) > now:
+            return self._record_outcome(Outcome.owner_active)
+
+        # Debounce rapid consecutive messages per chat before calling Gemini
+        debounce_seconds = self.settings.debounce_seconds
+        if debounce_seconds > 0:
+            seq = self._debounce_seq.get(hist_key, 0) + 1
+            self._debounce_seq[hist_key] = seq
+            await self._sleep(debounce_seconds)
+            if self._debounce_seq.get(hist_key) != seq:
+                return self._record_outcome(Outcome.debounced)
+
+        # 9. Check blocks inside chat lock
         lock = self._get_lock(chat_id)
         async with lock:
             if self.state.paused:
@@ -467,7 +491,7 @@ class Assistant:
             if takeover_until > now:
                 return self._record_outcome(Outcome.owner_active)
 
-            # 9. Generate reply
+            # 10. Generate reply
             profile = read_profile(self.settings.profile_path)
             now_str = datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
             system_prompt = build_system_prompt(profile, now_str)
