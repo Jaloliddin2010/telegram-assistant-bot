@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import re
 import stat
@@ -29,6 +30,7 @@ SETTING_KEYS = [
     "GEMINI_TIMEOUT_SECONDS",
     "LIMIT_COOLDOWN_MINUTES",
     "OWNER_TAKEOVER_MINUTES",
+    "OWNER_TAKEOVER_SECONDS",
     "HISTORY_LIMIT",
     "DATA_DIR",
     "DB_PATH",
@@ -56,7 +58,8 @@ class Settings:
     gemini_temperature: float = 0.7
     gemini_timeout_seconds: int = 60
     limit_cooldown_minutes: int = 30
-    owner_takeover_minutes: int = 15
+    owner_takeover_minutes: float = 15.0
+    owner_takeover_seconds: Optional[float] = None
     history_limit: int = 30
     data_dir: Path = field(default_factory=lambda: Path("data"))
     db_path: Optional[Path] = None
@@ -65,6 +68,13 @@ class Settings:
     channel_id: Optional[str] = None
     discussion_chat_id: Optional[str] = None
     from_environment: bool = False
+
+    @property
+    def resolved_owner_takeover_seconds(self) -> float:
+        """Return effective owner takeover cooldown in seconds."""
+        if self.owner_takeover_seconds is not None:
+            return float(self.owner_takeover_seconds)
+        return float(self.owner_takeover_minutes) * 60.0
 
     @property
     def resolved_db_path(self) -> Path:
@@ -108,15 +118,28 @@ def _parse_int(name: str, value: Any, default: int, loc: str, min_val: Optional[
     return val_int
 
 
-def _parse_float(name: str, value: Any, default: float, loc: str, min_val: Optional[float] = None) -> float:
-    if value is None or value == "":
+def _parse_float(
+    name: str,
+    value: Any,
+    default: float,
+    loc: str,
+    min_val: Optional[float] = None,
+    *,
+    exclusive_min: bool = False,
+) -> float:
+    if value is None or str(value).strip() == "":
         return default
     try:
         val_float = float(str(value).strip())
     except ValueError:
         raise ConfigError(f"Invalid float value for {name} in {loc}: '{value}'.")
-    if min_val is not None and val_float < min_val:
-        raise ConfigError(f"{name} in {loc} must be at least {min_val}, got {val_float}.")
+    if not math.isfinite(val_float):
+        raise ConfigError(f"Invalid finite float value for {name} in {loc}: '{value}'.")
+    if min_val is not None:
+        if exclusive_min and val_float <= min_val:
+            raise ConfigError(f"{name} in {loc} must be greater than {min_val}, got {val_float}.")
+        if not exclusive_min and val_float < min_val:
+            raise ConfigError(f"{name} in {loc} must be at least {min_val}, got {val_float}.")
     return val_float
 
 
@@ -200,7 +223,26 @@ def load_settings(
     gemini_temperature = _parse_float("GEMINI_TEMPERATURE", raw.get("GEMINI_TEMPERATURE"), 0.7, loc, 0.0)
     gemini_timeout = _parse_int("GEMINI_TIMEOUT_SECONDS", raw.get("GEMINI_TIMEOUT_SECONDS"), 60, loc, 1)
     limit_cooldown = _parse_int("LIMIT_COOLDOWN_MINUTES", raw.get("LIMIT_COOLDOWN_MINUTES"), 30, loc, 1)
-    owner_takeover = _parse_int("OWNER_TAKEOVER_MINUTES", raw.get("OWNER_TAKEOVER_MINUTES"), 15, loc, 0)
+    owner_takeover = _parse_float(
+        "OWNER_TAKEOVER_MINUTES",
+        raw.get("OWNER_TAKEOVER_MINUTES"),
+        15.0,
+        loc,
+        0.0,
+        exclusive_min=True,
+    )
+    owner_takeover_seconds_raw = raw.get("OWNER_TAKEOVER_SECONDS")
+    if owner_takeover_seconds_raw is None or str(owner_takeover_seconds_raw).strip() == "":
+        owner_takeover_seconds: Optional[float] = None
+    else:
+        owner_takeover_seconds = _parse_float(
+            "OWNER_TAKEOVER_SECONDS",
+            owner_takeover_seconds_raw,
+            0.0,
+            loc,
+            0.0,
+            exclusive_min=True,
+        )
     history_limit = _parse_int("HISTORY_LIMIT", raw.get("HISTORY_LIMIT"), 30, loc, 1)
 
     # 6. Paths & Channel
@@ -232,6 +274,7 @@ def load_settings(
         gemini_timeout_seconds=gemini_timeout,
         limit_cooldown_minutes=limit_cooldown,
         owner_takeover_minutes=owner_takeover,
+        owner_takeover_seconds=owner_takeover_seconds,
         history_limit=history_limit,
         data_dir=data_dir,
         db_path=db_path,

@@ -435,8 +435,9 @@ class Assistant:
                 lang=None,
                 ts=now,
             )
-            if self.settings.owner_takeover_minutes > 0:
-                self.takeovers[chat_id] = now + self.settings.owner_takeover_minutes * 60
+            takeover_seconds = self.settings.resolved_owner_takeover_seconds
+            if takeover_seconds > 0:
+                self.takeovers[chat_id] = now + takeover_seconds
             return self._record_outcome(Outcome.owner_message)
 
         # 7. Language detection and record other's message
@@ -629,6 +630,12 @@ class Assistant:
             f"- Channel Comments: {comments_str}"
         )
 
+    def _format_takeover_duration(self) -> str:
+        seconds = self.settings.resolved_owner_takeover_seconds
+        if self.settings.owner_takeover_seconds is not None or seconds < 60:
+            return f"{seconds:g} soniya"
+        return f"{self.settings.owner_takeover_minutes:g} daqiqa"
+
     def start_text(self) -> str:
         mode_str = "Avtomatik yuborish (AUTO-SEND)" if self.settings.auto_send else "Ko'rib chiqish (PREVIEW - xabarlar yuborilmaydi, faqat logda ko'rinadi)"
         status_str = "Pauzada" if self.state.paused else "Faol"
@@ -672,7 +679,7 @@ class Assistant:
             "/setleads <on/off> - CRM xabarlarini yoqish/o'chirish\n"
             "/comments <on/off> - Izohlarga javobni yoqish/o'chirish\n\n"
             "💡 Eslatmalar:\n"
-            f"- Agar chatda o'zingiz yozsangiz, bot {self.settings.owner_takeover_minutes} daqiqa jim turadi.\n"
+            f"- Agar chatda o'zingiz yozsangiz, bot {self._format_takeover_duration()} jim turadi.\n"
             "- Bot pul, qarz, shaxsiy ma'lumotlar va uchrashuvlarga rozi bo'lmaydi.\n"
             "- 'profile.md' faylini to'ldirishni unutmang.\n"
             "- Sinovdan o'tkazib bo'lgach, avtomatik javob berishi uchun AUTO_SEND=true qiling."

@@ -143,6 +143,55 @@ async def test_owner_message_and_takeover(make_harness):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("overrides", "wait_before", "wait_after", "expected_text"),
+    [
+        ({"owner_takeover_minutes": 15.0, "owner_takeover_seconds": 10.0}, 9.5, 0.6, "10 soniya"),
+        ({"owner_takeover_minutes": 0.167, "owner_takeover_seconds": None}, 9.5, 0.6, "10.02 soniya"),
+    ],
+)
+async def test_owner_takeover_10_second_cooldown(
+    make_harness,
+    overrides,
+    wait_before,
+    wait_after,
+    expected_text,
+):
+    harness = make_harness(overrides=overrides)
+    harness.set_connection("conn_1")
+
+    assert expected_text in harness.assistant.start_text()
+
+    outcome_owner = await harness.feed_business_message(
+        "O'zim yozdim",
+        from_id=harness.owner_id,
+        chat_id=2010,
+        message_id=1,
+    )
+    assert outcome_owner == Outcome.owner_message
+
+    harness.clock.advance(wait_before)
+    outcome_during = await harness.feed_business_message(
+        "Hali 10 soniya bo'lmadi",
+        from_id=55555,
+        chat_id=2010,
+        message_id=2,
+    )
+    assert outcome_during == Outcome.owner_active
+    assert len(harness.generator.calls) == 0
+
+    harness.clock.advance(wait_after)
+    outcome_after = await harness.feed_business_message(
+        "10 soniya o'tdi",
+        from_id=55555,
+        chat_id=2010,
+        message_id=3,
+    )
+    assert outcome_after == Outcome.previewed
+    assert len(harness.generator.calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_ignored_bot_messages(make_harness):
     harness = make_harness()
     harness.set_connection("conn_1")

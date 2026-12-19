@@ -33,7 +33,9 @@ def test_default_settings_and_env_example():
     assert settings.gemini_temperature == 0.7
     assert settings.gemini_timeout_seconds == 60
     assert settings.limit_cooldown_minutes == 30
-    assert settings.owner_takeover_minutes == 15
+    assert settings.owner_takeover_minutes == 15.0
+    assert settings.owner_takeover_seconds is None
+    assert settings.resolved_owner_takeover_seconds == 900.0
     assert settings.history_limit == 30
 
 
@@ -149,6 +151,48 @@ def test_detect_language():
     assert detect_language("Hi, are you free tonight?") == "en"
     assert detect_language("It's my dog's ball, see you at 5 o'clock") == "en"
     assert detect_language("👍") is None
+
+
+def test_owner_takeover_float_and_seconds_override(monkeypatch):
+    """OWNER_TAKEOVER_MINUTES accepts float and OWNER_TAKEOVER_SECONDS takes precedence."""
+    base = {
+        "TELEGRAM_BOT_TOKEN": "123:env_token",
+        "OWNER_ID": "456",
+    }
+
+    # Float minutes: 0.167 min ≈ 10.02s
+    s_min = load_settings(source={**base, "OWNER_TAKEOVER_MINUTES": "0.167"})
+    assert s_min.owner_takeover_minutes == pytest.approx(0.167)
+    assert s_min.owner_takeover_seconds is None
+    assert s_min.resolved_owner_takeover_seconds == pytest.approx(0.167 * 60.0)
+
+    # Seconds override takes precedence over minutes
+    s_sec = load_settings(
+        source={
+            **base,
+            "OWNER_TAKEOVER_MINUTES": "15",
+            "OWNER_TAKEOVER_SECONDS": "10",
+        }
+    )
+    assert s_sec.owner_takeover_minutes == 15.0
+    assert s_sec.owner_takeover_seconds == 10.0
+    assert s_sec.resolved_owner_takeover_seconds == 10.0
+
+    # settings_from_process_env also picks up and clears OWNER_TAKEOVER_SECONDS
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:token")
+    monkeypatch.setenv("OWNER_ID", "456")
+    monkeypatch.setenv("OWNER_TAKEOVER_SECONDS", "10")
+    s_proc = settings_from_process_env()
+    assert s_proc.owner_takeover_seconds == 10.0
+    assert s_proc.resolved_owner_takeover_seconds == 10.0
+    assert "OWNER_TAKEOVER_SECONDS" not in os.environ
+
+    # Invalid / <= 0 values raise clear ConfigError
+    for bad in ("abc", "0", "-5", "nan", "inf"):
+        with pytest.raises(ConfigError, match="OWNER_TAKEOVER_MINUTES"):
+            load_settings(source={**base, "OWNER_TAKEOVER_MINUTES": bad})
+        with pytest.raises(ConfigError, match="OWNER_TAKEOVER_SECONDS"):
+            load_settings(source={**base, "OWNER_TAKEOVER_SECONDS": bad})
 
 
 def test_prompt_injection_sanitization():
