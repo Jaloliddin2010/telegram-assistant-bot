@@ -198,6 +198,7 @@ async def run_bot(settings: Settings) -> int:
 
         await dp.start_polling(bot, allowed_updates=ALLOWED_UPDATES)
     finally:
+        assistant.cancel_all_debounces()
         if health_runner is not None:
             await health_runner.cleanup()
         scheduler.shutdown()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 from pathlib import Path
 
 import pytest
@@ -192,49 +193,93 @@ async def test_owner_takeover_10_second_cooldown(
 
 
 @pytest.mark.asyncio
+async def test_single_message_replies_automatically_after_1s_debounce(make_harness):
+    harness = make_harness(auto_send=True, responses=["Salom! Qanday yordam beray?"])
+    harness.set_connection("conn_1")
+    assert harness.settings.debounce_seconds == 1.0
+
+    # Handler must return promptly while the tracked background timer runs
+    outcome_initial = await harness.feed_business_message(
+        "Salom",
+        from_id=55555,
+        chat_id=2019,
+        message_id=1,
+        wait_for_debounce=False,
+    )
+    assert outcome_initial == Outcome.debounced
+    assert len(harness.assistant._background_tasks) == 1
+
+    # Force GC to verify strong task references prevent premature collection
+    gc.collect()
+    assert len(harness.assistant._background_tasks) == 1
+    assert len(harness.generator.calls) == 0
+
+    # Without any second message, the bot replies automatically after 1.0s
+    await asyncio.sleep(1.3)
+
+    assert len(harness.assistant._background_tasks) == 0
+    assert len(harness.generator.calls) == 1
+    assert harness.assistant.outcomes[-1] == Outcome.sent
+    send_calls = [r for r in harness.session.requests if isinstance(r, SendMessage)]
+    assert len(send_calls) == 1
+    assert send_calls[0].chat_id == 2019
+    assert send_calls[0].text == "Salom! Qanday yordam beray?"
+
+
+@pytest.mark.asyncio
 async def test_dm_debounce_groups_rapid_messages_with_1s_default(make_harness):
     harness = make_harness()
     harness.set_connection("conn_1")
     assert harness.settings.debounce_seconds == 1.0
 
-    # Replace sleep with a controllable hook to confirm exact 1.0s debounce wait
+    # Replace sleep with a controllable hook to confirm timer cancellation and exact 1.0s delay
     recorded_delays: list[float] = []
     first_entered = asyncio.Event()
-    release_first = asyncio.Event()
+    release_second = asyncio.Event()
 
     async def fake_sleep(delay: float) -> None:
         recorded_delays.append(delay)
         if not first_entered.is_set():
             first_entered.set()
-            await release_first.wait()
+            await asyncio.Event().wait()  # wait until cancelled by message 2
+        else:
+            await release_second.wait()
 
     harness.assistant._sleep = fake_sleep
 
-    task1 = asyncio.create_task(
-        harness.feed_business_message(
-            "Salom",
-            from_id=55555,
-            chat_id=2020,
-            message_id=1,
-        )
+    # Message 1 starts background timer task 1
+    outcome1 = await harness.feed_business_message(
+        "Salom",
+        from_id=55555,
+        chat_id=2020,
+        message_id=1,
+        wait_for_debounce=False,
     )
+    assert outcome1 == Outcome.debounced
     await first_entered.wait()
+    task1 = harness.assistant._debounce_tasks["conn_1:2020"]
 
-    # Second rapid message arrives before the 1.0s debounce finishes
-    task2 = asyncio.create_task(
-        harness.feed_business_message(
-            "Narxi qancha?",
-            from_id=55555,
-            chat_id=2020,
-            message_id=2,
-        )
+    # Message 2 cancels timer task 1 and starts fresh 1.0s timer task 2
+    outcome2 = await harness.feed_business_message(
+        "Narxi qancha?",
+        from_id=55555,
+        chat_id=2020,
+        message_id=2,
+        wait_for_debounce=False,
     )
-    await task2
-    release_first.set()
-    await task1
+    assert outcome2 == Outcome.debounced
+    task2 = harness.assistant._debounce_tasks["conn_1:2020"]
+    assert task2 is not task1
+
+    await asyncio.sleep(0)
+    assert task1.cancelled() is True
+    assert len(harness.generator.calls) == 0
+
+    release_second.set()
+    await harness.assistant.await_pending_debounces()
 
     assert recorded_delays == [1.0, 1.0]
-    assert list(harness.assistant.outcomes) == [Outcome.previewed, Outcome.debounced]
+    assert harness.assistant.outcomes[-1] == Outcome.previewed
     assert len(harness.generator.calls) == 1
     assert "Salom" in harness.generator.calls[0]["user"]
     assert "Narxi qancha?" in harness.generator.calls[0]["user"]
@@ -246,36 +291,38 @@ async def test_dm_debounce_cancelled_when_owner_replies_during_wait(make_harness
     harness.set_connection("conn_1")
 
     entered = asyncio.Event()
-    release = asyncio.Event()
 
     async def fake_sleep(delay: float) -> None:
         entered.set()
-        await release.wait()
+        await asyncio.Event().wait()
 
     harness.assistant._sleep = fake_sleep
 
-    task = asyncio.create_task(
-        harness.feed_business_message(
-            "Javob kutyapman",
-            from_id=55555,
-            chat_id=2021,
-            message_id=1,
-        )
+    outcome1 = await harness.feed_business_message(
+        "Javob kutyapman",
+        from_id=55555,
+        chat_id=2021,
+        message_id=1,
+        wait_for_debounce=False,
     )
+    assert outcome1 == Outcome.debounced
     await entered.wait()
+    task1 = harness.assistant._debounce_tasks["conn_1:2021"]
 
-    # Owner replies during the 1.0s debounce window
-    await harness.feed_business_message(
+    # Owner replies during the 1.0s debounce window -> timer cancelled immediately
+    outcome_owner = await harness.feed_business_message(
         "O'zim javob berdim",
         from_id=harness.owner_id,
         chat_id=2021,
         message_id=2,
+        wait_for_debounce=False,
     )
-    release.set()
-    await task
+    assert outcome_owner == Outcome.owner_message
+    await harness.assistant.await_pending_debounces()
 
+    assert task1.cancelled() is True
     assert len(harness.generator.calls) == 0
-    assert Outcome.debounced in harness.assistant.outcomes
+    assert len(harness.assistant._background_tasks) == 0
 
 
 @pytest.mark.asyncio

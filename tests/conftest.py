@@ -219,6 +219,7 @@ class Harness:
         connection_id: str = "conn_1",
         via_business_bot: bool = False,
         extra_fields: Optional[Dict[str, Any]] = None,
+        wait_for_debounce: bool = True,
     ) -> Outcome:
         user = User(id=from_id, is_bot=is_bot, first_name=from_name)
         chat = Chat(id=chat_id, type="private", first_name=from_name)
@@ -239,6 +240,8 @@ class Harness:
         message = Message.model_validate(payload)
         update = Update(update_id=message_id, business_message=message)
         await self.dp.feed_update(self.bot, update)
+        if wait_for_debounce:
+            await self.assistant.await_pending_debounces()
         return self.assistant.outcomes[-1] if self.assistant.outcomes else Outcome.error
 
     async def feed_direct_message(

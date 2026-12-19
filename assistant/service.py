@@ -186,6 +186,8 @@ class Assistant:
         self.takeovers: Dict[int, float] = {}
         self.chat_locks: Dict[int, asyncio.Lock] = {}
         self._debounce_seq: Dict[str, int] = {}
+        self._debounce_tasks: Dict[str, asyncio.Task[Outcome]] = {}
+        self._background_tasks: set[asyncio.Task[Any]] = set()
         self.last_error_notification: float = 0.0
         self.alerts = AdminAlertManager(
             settings.owner_id,
@@ -197,6 +199,40 @@ class Assistant:
         if chat_id not in self.chat_locks:
             self.chat_locks[chat_id] = asyncio.Lock()
         return self.chat_locks[chat_id]
+
+    def _cancel_debounce(self, hist_key: str) -> int:
+        next_seq = self._debounce_seq.get(hist_key, 0) + 1
+        self._debounce_seq[hist_key] = next_seq
+        prev_task = self._debounce_tasks.pop(hist_key, None)
+        if prev_task is not None and not prev_task.done():
+            prev_task.cancel()
+        return next_seq
+
+    def cancel_all_debounces(self) -> None:
+        """Cancel all pending debounce timers cleanly."""
+        keys = set(self._debounce_tasks.keys())
+        for hist_key in keys:
+            self._cancel_debounce(hist_key)
+
+    async def await_pending_debounces(self) -> None:
+        """Await all currently scheduled debounce/background tasks."""
+        while self._background_tasks:
+            pending = list(self._background_tasks)
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    def _track_background_task(self, task: asyncio.Task[Any], hist_key: str) -> None:
+        self._background_tasks.add(task)
+
+        def _on_done(done_task: asyncio.Task[Any]) -> None:
+            self._background_tasks.discard(done_task)
+            if self._debounce_tasks.get(hist_key) is done_task:
+                self._debounce_tasks.pop(hist_key, None)
+            if not done_task.cancelled():
+                exc = done_task.exception()
+                if exc is not None:
+                    logger.error(f"Unhandled error in debounce task for {hist_key}: {exc}")
+
+        task.add_done_callback(_on_done)
 
     def _record_outcome(self, outcome: Outcome) -> Outcome:
         self.outcomes.append(outcome)
@@ -431,7 +467,7 @@ class Assistant:
 
         # 6. Check if message is from owner
         if sender_id == self.settings.owner_id:
-            self._debounce_seq[hist_key] = self._debounce_seq.get(hist_key, 0) + 1
+            self._cancel_debounce(hist_key)
             self.history.add(
                 hist_key,
                 role="owner",
@@ -469,18 +505,90 @@ class Assistant:
         if self.takeovers.get(chat_id, 0.0) > now:
             return self._record_outcome(Outcome.owner_active)
 
-        # Debounce rapid consecutive messages per chat before calling Gemini
+        # Debounce rapid consecutive messages per chat via tracked background task
         debounce_seconds = self.settings.debounce_seconds
         if debounce_seconds > 0:
-            seq = self._debounce_seq.get(hist_key, 0) + 1
-            self._debounce_seq[hist_key] = seq
-            await self._sleep(debounce_seconds)
-            if self._debounce_seq.get(hist_key) != seq:
-                return self._record_outcome(Outcome.debounced)
+            seq = self._cancel_debounce(hist_key)
+            task = asyncio.create_task(
+                self._run_debounced_turn(
+                    bot=bot,
+                    conn_id=conn_id,
+                    chat_id=chat_id,
+                    chat_name=chat_name,
+                    hist_key=hist_key,
+                    from_user=from_user,
+                    incoming_text=incoming_text,
+                    lang=lang,
+                    seq=seq,
+                    delay=debounce_seconds,
+                ),
+                name=f"dm-debounce-{hist_key}-{seq}",
+            )
+            self._debounce_tasks[hist_key] = task
+            self._track_background_task(task, hist_key)
+            return self._record_outcome(Outcome.debounced)
 
+        return await self._process_business_turn(
+            bot=bot,
+            conn_id=conn_id,
+            chat_id=chat_id,
+            chat_name=chat_name,
+            hist_key=hist_key,
+            from_user=from_user,
+            incoming_text=incoming_text,
+            lang=lang,
+        )
+
+    async def _run_debounced_turn(
+        self,
+        *,
+        bot: Any,
+        conn_id: str,
+        chat_id: int,
+        chat_name: str,
+        hist_key: str,
+        from_user: Any,
+        incoming_text: str,
+        lang: Optional[str],
+        seq: int,
+        delay: float,
+    ) -> Outcome:
+        await self._sleep(delay)
+
+        if self._debounce_seq.get(hist_key) != seq:
+            return Outcome.debounced
+
+        current_task = asyncio.current_task()
+        if current_task is not None and self._debounce_tasks.get(hist_key) is current_task:
+            self._debounce_tasks.pop(hist_key, None)
+
+        return await self._process_business_turn(
+            bot=bot,
+            conn_id=conn_id,
+            chat_id=chat_id,
+            chat_name=chat_name,
+            hist_key=hist_key,
+            from_user=from_user,
+            incoming_text=incoming_text,
+            lang=lang,
+        )
+
+    async def _process_business_turn(
+        self,
+        *,
+        bot: Any,
+        conn_id: str,
+        chat_id: int,
+        chat_name: str,
+        hist_key: str,
+        from_user: Any,
+        incoming_text: str,
+        lang: Optional[str],
+    ) -> Outcome:
         # 9. Check blocks inside chat lock
         lock = self._get_lock(chat_id)
         async with lock:
+            now = self.clock()
             if self.state.paused:
                 return self._record_outcome(Outcome.paused)
 
@@ -620,6 +728,7 @@ class Assistant:
             return self._record_outcome(Outcome.sent)
 
     def pause(self) -> None:
+        self.cancel_all_debounces()
         self.state.paused = True
 
     def resume(self) -> None:
