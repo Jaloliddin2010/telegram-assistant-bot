@@ -153,6 +153,13 @@ def test_detect_language():
     assert detect_language("It's my dog's ball, see you at 5 o'clock") == "en"
     assert detect_language("👍") is None
 
+    # Live-tested Uzbek shorthand/service/project phrases and default 'uz' for ambiguous short text
+    assert detect_language("slm nma xizmatlaringiz bor") == "uz"
+    assert detect_language("avval qanaqa loyihalar qilgansiz") == "uz"
+    assert detect_language("qanday qilib buyurtma bersam bo'ladi") == "uz"
+    assert detect_language("kn") == "uz"
+    assert detect_language("hm") == "uz"
+
 
 def test_owner_takeover_float_and_seconds_override(monkeypatch):
     """OWNER_TAKEOVER_MINUTES accepts float and OWNER_TAKEOVER_SECONDS takes precedence."""

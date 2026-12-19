@@ -35,6 +35,10 @@ def test_prompt_forbids_dodging_and_requires_ask_owner_marker():
 
     loaded_prompt = build_system_prompt(profile_text, "2026-12-19 23:08:00")
     assert loaded_prompt.count(ASK_OWNER_TOKEN) >= 3
+    assert "NEVER return [[ASK_OWNER]]" in loaded_prompt
+    assert "MarkazPro CRM" in loaded_prompt
+    assert "09:00-23:00" in loaded_prompt
+    assert "Return [[ASK_OWNER]] ONLY" in loaded_prompt
 
 
 @pytest.mark.asyncio
@@ -244,3 +248,32 @@ async def test_ask_owner_ignores_stranger_and_unrelated_owner_reply(make_harness
     await harness.dp.feed_update(harness.bot, unrelated_update)
 
     assert len([r for r in harness.session.requests if isinstance(r, SendMessage)]) == baseline_count
+
+
+@pytest.mark.asyncio
+async def test_uzbek_holding_reply_and_direct_answers_for_profile_questions(make_harness):
+    harness = make_harness(
+        auto_send=True,
+        responses=[
+            "Va alaykum assalom! Telegram bot, AI bot, userbot, veb-sayt va CRM xizmatlarimiz bor.",
+            "Loyihalarimizni https://t.me/Jumanazarov_Coder va https://github.com/jumanazarov-coder da körishingiz mumkin.",
+            ASK_OWNER_TOKEN,
+        ],
+        overrides={"debounce_seconds": 0.0},
+    )
+    harness.set_connection("conn_1")
+
+    o1 = await harness.feed_business_message("slm nma xizmatlaringiz bor", from_id=5501, chat_id=5501, message_id=1)
+    assert o1 == Outcome.sent
+    o2 = await harness.feed_business_message("avval qanaqa loyihalar qilgansiz", from_id=5501, chat_id=5501, message_id=2)
+    assert o2 == Outcome.sent
+    # Verify Gemini received Uzbek language hint for both messages
+    assert "Their latest message is in Uzbek." in harness.generator.calls[0]["user"]
+    assert "Their latest message is in Uzbek." in harness.generator.calls[1]["user"]
+
+    # Even if an ambiguous short Uzbek message triggers [[ASK_OWNER]], holding reply is Uzbek (not English)
+    o3 = await harness.feed_business_message("kn qv?", from_id=5502, chat_id=5502, message_id=3)
+    assert o3 == Outcome.asked_owner
+    send_calls = [r for r in harness.session.requests if isinstance(r, SendMessage)]
+    client_holding = next(r for r in send_calls if r.chat_id == 5502)
+    assert client_holding.text == "Hozir aniq javobini tekşirib, sizga yozaman."

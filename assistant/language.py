@@ -24,6 +24,17 @@ UZ_LATIN_WORDS = {
     "tushundim", "boldi", "uchrashamizmi", "qilyapsan", "kelyapsan",
     "aniq", "narx", "narxi", "necha", "nech", "pul", "qancha", "qanca",
     "kered", "kerek", "bosa", "qvosz", "qalesz", "qalesiz",
+    "slm", "nma", "xizmat", "xizmatlar", "xizmatlaringiz", "bor",
+    "avval", "qanaqa", "loyiha", "loyihalar", "qilgansiz", "qilasiz",
+    "qanday", "qilib",
+}
+
+EN_LATIN_WORDS = {
+    "hi", "hello", "hey", "ok", "okay", "yes", "no", "please", "thanks", "thank",
+    "are", "you", "your", "free", "tonight", "see", "at", "the", "this", "that",
+    "what", "how", "when", "where", "who", "why", "can", "could", "would", "will",
+    "have", "has", "need", "want", "price", "cost", "deadline", "meeting", "meet",
+    "call", "service", "services", "project", "projects", "website", "portfolio",
 }
 
 UZ_SUFFIXES = (
@@ -89,4 +100,8 @@ def detect_language(text: str) -> Optional[str]:
             if w.endswith(suf) and len(w) > len(suf):
                 return "uz"
 
-    return "en"
+    for w in words:
+        if w in EN_LATIN_WORDS:
+            return "en"
+
+    return "uz"
