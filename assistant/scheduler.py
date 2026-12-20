@@ -13,6 +13,7 @@ brand style, New Uzbek Latin alphabet enforcement, practical code blocks, and >=
 
 from __future__ import annotations
 
+import asyncio
 import html
 import inspect
 import logging
@@ -147,6 +148,7 @@ class DailyChannelScheduler:
         self._is_running = False
         self._sent_media_urls_mem: set[str] = set()
         self._last_media_source_mem: Optional[str] = None
+        self._catch_up_lock = asyncio.Lock()
 
     def _resolve_special_channel(self) -> Any:
         chan = getattr(getattr(self.assistant, "channel_store", None), "channel_id", None)
@@ -217,8 +219,16 @@ class DailyChannelScheduler:
         dry_run: bool = False,
         *,
         use_ai: bool = True,
+        only_if_not_posted_today: bool = False,
+        target_date_str: Optional[str] = None,
     ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
         """Publishes or dry-runs the next pending post from the 20:00 daily queue."""
+        effective_date = target_date_str or datetime.now(TZ_TASHKENT).strftime("%Y-%m-%d")
+        if not dry_run and only_if_not_posted_today and self.db.has_daily_post_for_date(effective_date):
+            msg = f"⏭ Dublikat bloklandi: {effective_date} uçun 20:00 kunlik post allaqaçon çiqarilgan."
+            logger.info(msg)
+            return False, msg, None
+
         post = self.db.get_next_pending()
         if not post:
             msg = "⚠️ Navbatda eʼlon qilinmagan post qolmadi (barça 30 ta post çiqarilgan)."
@@ -271,7 +281,7 @@ class DailyChannelScheduler:
                 link_preview_options=LinkPreviewOptions(is_disabled=True),
             )
 
-            self.db.mark_published(day_number)
+            self.db.mark_published(day_number, post_date=effective_date)
             post_link = _build_channel_post_link(sent_msg, chan)
             logger.info(
                 f"✅ Post #{day_number} ({source}) successfully published to channel {chan} at 20:00 Tashkent time."
@@ -517,13 +527,84 @@ class DailyChannelScheduler:
                 str(exc),
             )
 
+    async def catch_up_missed_posts(
+        self,
+        now: Optional[datetime] = None,
+        *,
+        use_ai: bool = True,
+    ) -> Dict[str, Any]:
+        """Check and publish overdue unsent 20:00 daily queue and 23:00 /special posts idempotently."""
+        async with self._catch_up_lock:
+            now_dt = now.astimezone(TZ_TASHKENT) if now is not None else datetime.now(TZ_TASHKENT)
+            today_str = now_dt.strftime("%Y-%m-%d")
+            yesterday_str = (now_dt - timedelta(days=1)).strftime("%Y-%m-%d")
+
+            result: Dict[str, Any] = {
+                "daily_published": False,
+                "daily_target_date": None,
+                "special_published": [],
+                "special_skipped": [],
+            }
+
+            # 1. Daily 20:00 queue catch-up (at most 1 post per calendar target date)
+            daily_target: Optional[str] = None
+            if now_dt.hour >= 20:
+                if not self.db.has_daily_post_for_date(today_str):
+                    daily_target = today_str
+            else:
+                if not self.db.has_daily_post_for_date(yesterday_str):
+                    daily_target = yesterday_str
+
+            if daily_target is not None:
+                result["daily_target_date"] = daily_target
+                ok, msg, _ = await self.publish_next(
+                    dry_run=False,
+                    use_ai=use_ai,
+                    only_if_not_posted_today=True,
+                    target_date_str=daily_target,
+                )
+                if ok:
+                    result["daily_published"] = True
+                    logger.info(f"🔁 Catch-up published missed 20:00 daily post for {daily_target}.")
+                else:
+                    logger.info(f"ℹ️ Catch-up skipped 20:00 daily post for {daily_target}: {msg}")
+
+            # 2. Special 23:00 posts catch-up (yesterday always overdue; today if hour >= 23)
+            overdue_special_dates = [yesterday_str]
+            if now_dt.hour >= 23:
+                overdue_special_dates.append(today_str)
+
+            overdue_specials = self.db.get_overdue_special_posts(overdue_special_dates)
+            for sp in overdue_specials:
+                sp_date = sp["target_date"]
+                ok, msg, _ = await self.trigger_special_post(
+                    target_date=sp_date,
+                    dry_run=False,
+                    use_ai=use_ai,
+                )
+                if ok:
+                    result["special_published"].append(sp_date)
+                    logger.info(f"🔁 Catch-up published missed 23:00 special post for {sp_date}.")
+                else:
+                    result["special_skipped"].append(sp_date)
+                    logger.info(f"ℹ️ Catch-up skipped 23:00 special post for {sp_date}: {msg}")
+
+            return result
+
     async def _daily_job(self) -> None:
         """Triggered daily at 20:00 Asia/Tashkent by APScheduler."""
+        today_str = datetime.now(TZ_TASHKENT).strftime("%Y-%m-%d")
         logger.info("⏰ 20:00 Asia/Tashkent job triggered! Publishing next queue post...")
         await self._run_guarded_job(
             "daily_channel_post_2000",
-            self.publish_next(dry_run=False, use_ai=True),
+            self.publish_next(
+                dry_run=False,
+                use_ai=True,
+                only_if_not_posted_today=True,
+                target_date_str=today_str,
+            ),
         )
+        await self._run_guarded_job("catch_up_missed_posts", self.catch_up_missed_posts())
 
     async def _special_december_job(self) -> None:
         """Triggered daily at 23:00 Asia/Tashkent; generates and directly publishes on the 11 Dec 2026 dates."""
@@ -533,6 +614,7 @@ class DailyChannelScheduler:
             "december_special_post_2300",
             self.trigger_special_post(target_date=today_str, dry_run=False, use_ai=True),
         )
+        await self._run_guarded_job("catch_up_missed_posts", self.catch_up_missed_posts())
 
     async def _weekly_digest_job(self) -> None:
         """Triggered every Sunday at 21:00 Asia/Tashkent by APScheduler."""
@@ -1055,6 +1137,7 @@ class DailyChannelScheduler:
     async def _daily_media_news_job(self) -> None:
         """Triggered daily at 09:00 and 14:00 Asia/Tashkent to post 1 fresh real media news item."""
         logger.info("⏰ Daily real media news job (09:00/14:00 Asia/Tashkent) triggered...")
+        await self._run_guarded_job("catch_up_missed_posts", self.catch_up_missed_posts())
         await self.publish_next_media_news(days=7, use_ai=True)
 
     async def publish_next_media_news(

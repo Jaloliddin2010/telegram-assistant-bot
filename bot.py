@@ -196,6 +196,11 @@ async def run_bot(settings: Settings) -> int:
                 f"Please update it with your personal information."
             )
 
+        try:
+            await scheduler.catch_up_missed_posts()
+        except Exception as e_catchup:
+            logger.warning(f"Startup catch-up check failed (continuing normally): {e_catchup}")
+
         await dp.start_polling(bot, allowed_updates=ALLOWED_UPDATES)
     finally:
         assistant.cancel_all_debounces()

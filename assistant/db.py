@@ -1370,6 +1370,13 @@ class ContentQueueDB:
                 );
             """)
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS scheduler_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS owner_questions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     connection_id TEXT NOT NULL,
@@ -1556,10 +1563,18 @@ class ContentQueueDB:
             row = cursor.fetchone()
             return dict(row) if row else None
 
-    def mark_published(self, day_number: int, published_at: Optional[str] = None) -> None:
-        """Mark post as published."""
+    def mark_published(
+        self,
+        day_number: int,
+        published_at: Optional[str] = None,
+        *,
+        post_date: Optional[str] = None,
+    ) -> None:
+        """Mark post as published and record last_daily_post_date for idempotent catch-up."""
         if not published_at:
             published_at = self._now_tashkent_str()
+        date_str = post_date or published_at[:10]
+        now_str = self._now_tashkent_str()
 
         with closing(self._get_connection()) as conn:
             conn.execute("""
@@ -1567,7 +1582,83 @@ class ContentQueueDB:
                 SET status = 'published', published_at = ?, error_message = NULL
                 WHERE day_number = ?
             """, (published_at, day_number))
+            conn.execute("""
+                INSERT INTO scheduler_meta (key, value, updated_at)
+                VALUES ('last_daily_post_date', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at
+            """, (date_str, now_str))
             conn.commit()
+
+    def get_meta(self, key: str) -> Optional[str]:
+        """Return persisted scheduler metadata value by key."""
+        with closing(self._get_connection()) as conn:
+            row = conn.execute(
+                "SELECT value FROM scheduler_meta WHERE key = ? LIMIT 1",
+                (key,),
+            ).fetchone()
+            return str(row[0]) if row and row[0] is not None else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        """Persist scheduler metadata key/value."""
+        now_str = self._now_tashkent_str()
+        with closing(self._get_connection()) as conn:
+            conn.execute("""
+                INSERT INTO scheduler_meta (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at
+            """, (key, str(value), now_str))
+            conn.commit()
+
+    def get_last_daily_post_date(self) -> Optional[str]:
+        """Return the latest YYYY-MM-DD date a daily 20:00 queue post was published."""
+        meta_val = self.get_meta("last_daily_post_date")
+        if meta_val:
+            return meta_val[:10]
+        with closing(self._get_connection()) as conn:
+            row = conn.execute("""
+                SELECT substr(published_at, 1, 10) AS pub_date
+                FROM content_queue
+                WHERE status = 'published' AND published_at IS NOT NULL AND length(published_at) >= 10
+                ORDER BY published_at DESC
+                LIMIT 1
+            """).fetchone()
+            return str(row[0]) if row and row[0] else None
+
+    def has_daily_post_for_date(self, date_str: str) -> bool:
+        """Return True if a daily 20:00 queue post was already published for date_str (YYYY-MM-DD)."""
+        target = date_str[:10]
+        if self.get_meta("last_daily_post_date") == target:
+            return True
+        with closing(self._get_connection()) as conn:
+            row = conn.execute("""
+                SELECT 1 FROM content_queue
+                WHERE status = 'published' AND published_at LIKE ?
+                LIMIT 1
+            """, (f"{target}%",)).fetchone()
+            return row is not None
+
+    def get_overdue_special_posts(self, dates: List[str]) -> List[Dict[str, Any]]:
+        """Return unsent special posts whose target_date is in the provided overdue date list."""
+        cleaned = [d[:10] for d in dates if d]
+        if not cleaned:
+            return []
+        placeholders = ",".join("?" for _ in cleaned)
+        with closing(self._get_connection()) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM scheduled_special_posts
+                WHERE target_date IN ({placeholders})
+                  AND is_sent = 0
+                  AND status NOT IN ('sent', 'skipped', 'sending')
+                ORDER BY target_date ASC
+                """,
+                tuple(cleaned),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def mark_failed(self, day_number: int, error_message: str) -> None:
         """Mark post as failed with error details."""
