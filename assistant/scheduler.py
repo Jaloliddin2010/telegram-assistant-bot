@@ -37,6 +37,7 @@ from assistant.html_formatter import (
     TELEGRAM_MESSAGE_LIMIT,
     enforce_telegram_length_limit,
     to_new_uzbek_alphabet,
+    validate_and_format_html,
     validate_unified_brand_post,
     validate_weekly_digest_html,
 )
@@ -110,6 +111,25 @@ def build_special_hitl_keyboard(target_date: str) -> InlineKeyboardMarkup:
                 ),
             ],
         ]
+    )
+
+
+def build_portfolio_idea_fallback_html(idea: Dict[str, Any]) -> str:
+    """Deterministic New Uzbek Latin HTML fallback for an AI Portfolio idea post."""
+    num = int(idea["num"])
+    title = html.escape(to_new_uzbek_alphabet(str(idea["title"]).strip()))
+    goal = html.escape(to_new_uzbek_alphabet(str(idea["goal"]).strip()))
+    tech = html.escape(str(idea["tech_stack"]).strip())
+    return (
+        f"💡 <b>AI Portfolio — #{num}/20: {title}</b>\n\n"
+        f"🧠 <i>Bu hali qilinmagan ğoya / kontsept (Build in Public).</i> "
+        f"Real biznes muammosini yeçiş uçun rejalaştirilgan amaliy loyiha kontsepti.\n\n"
+        f"🎯 <b>Maqsad:</b> {goal}\n"
+        f"🛠 <b>Texnologiyalar:</b> <code>{tech}</code>\n\n"
+        f"Şulardan qaysi birini birinçi yasab köray? Izohda raqamini yozing 👇\n"
+        f"🚀 Agar biznesingizga şunday yeçim kerak bölsa — yozing!\n\n"
+        f"#ai_engineering #python #build_in_public #ai_portfolio\n\n"
+        f'📩 Aloqa: @ltzz_999 | 💻 GitHub: <a href="https://github.com/jumanazarov-coder">github.com/jumanazarov-coder</a>'
     )
 
 
@@ -544,6 +564,8 @@ class DailyChannelScheduler:
                 "daily_target_date": None,
                 "special_published": [],
                 "special_skipped": [],
+                "idea_published": False,
+                "idea_target_date": None,
             }
 
             # 1. Daily 20:00 queue catch-up (at most 1 post per calendar target date)
@@ -588,6 +610,29 @@ class DailyChannelScheduler:
                 else:
                     result["special_skipped"].append(sp_date)
                     logger.info(f"ℹ️ Catch-up skipped 23:00 special post for {sp_date}: {msg}")
+
+            # 3. AI Portfolio 20 ideas catch-up (Tuesday/Thursday at 18:30 Asia/Tashkent)
+            yesterday_dt = now_dt - timedelta(days=1)
+            idea_target: Optional[str] = None
+            if now_dt.weekday() in (1, 3) and (now_dt.hour, now_dt.minute) >= (18, 30):
+                if not self.db.has_portfolio_idea_for_date(today_str):
+                    idea_target = today_str
+            elif yesterday_dt.weekday() in (1, 3):
+                if not self.db.has_portfolio_idea_for_date(yesterday_str):
+                    idea_target = yesterday_str
+
+            if idea_target is not None:
+                result["idea_target_date"] = idea_target
+                ok, msg, _ = await self.publish_next_idea(
+                    use_ai=use_ai,
+                    only_if_not_posted_today=True,
+                    target_date_str=idea_target,
+                )
+                if ok:
+                    result["idea_published"] = True
+                    logger.info(f"🔁 Catch-up published missed 18:30 portfolio idea for {idea_target}.")
+                else:
+                    logger.info(f"ℹ️ Catch-up skipped 18:30 portfolio idea for {idea_target}: {msg}")
 
             return result
 
@@ -1126,13 +1171,129 @@ class DailyChannelScheduler:
             misfire_grace_time=3600,
         )
 
+        # 10. Tuesday & Thursday 18:30 Asia/Tashkent 'AI Portfolio: 20 ta ğoya'
+        self.scheduler.add_job(
+            self._portfolio_idea_job,
+            trigger=CronTrigger(day_of_week="tue,thu", hour=18, minute=30, second=0, timezone=TIMEZONE_NAME),
+            id="portfolio_idea_tue_thu_1830",
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+
         self.scheduler.start()
         self._is_running = True
         logger.info(
-            "📅 DailyChannelScheduler started: 09:00 & 14:00 media news + 20:00 daily + 23:00 Dec + "
-            "Sun 21:00 digest + Fri 19:00 repo + Wed 19:00 quiz + Sat 19:00 poll + "
+            "📅 DailyChannelScheduler started: 09:00 & 14:00 media news + Tue/Thu 18:30 portfolio ideas + "
+            "20:00 daily + 23:00 Dec + Sun 21:00 digest + Fri 19:00 repo + Wed 19:00 quiz + Sat 19:00 poll + "
             "Mon/Wed/Fri/Sun 23:30 auto-backup (Asia/Tashkent)."
         )
+
+    async def _portfolio_idea_job(self) -> None:
+        """Triggered every Tuesday and Thursday at 18:30 Asia/Tashkent."""
+        today_str = datetime.now(TZ_TASHKENT).strftime("%Y-%m-%d")
+        logger.info(f"⏰ Tue/Thu 18:30 Asia/Tashkent portfolio idea job triggered ({today_str})...")
+        await self._run_guarded_job(
+            "portfolio_idea_tue_thu_1830",
+            self.publish_next_idea(
+                use_ai=True,
+                only_if_not_posted_today=True,
+                target_date_str=today_str,
+            ),
+        )
+
+    async def publish_next_idea(
+        self,
+        *,
+        use_ai: bool = True,
+        only_if_not_posted_today: bool = False,
+        target_date_str: Optional[str] = None,
+    ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+        """Publish the next pending 'AI Portfolio: 20 ta ğoya' concept post to the channel."""
+        effective_date = target_date_str or datetime.now(TZ_TASHKENT).strftime("%Y-%m-%d")
+        if only_if_not_posted_today and self.db.has_portfolio_idea_for_date(effective_date):
+            msg = f"⏭ Dublikat bloklandi: {effective_date} uçun portfolio ğoyasi allaqaçon çiqarilgan."
+            logger.info(msg)
+            return False, msg, None
+
+        idea = self.db.get_next_idea()
+        if not idea:
+            msg = "⚠️ Barça 20 ta AI Portfolio ğoyasi allaqaçon çiqarilgan."
+            logger.info(msg)
+            return False, msg, None
+
+        chan = getattr(getattr(self.assistant, "channel_store", None), "channel_id", None)
+        if not chan:
+            err_msg = "⚠️ Kanal ulanmagan! Avval /setchannel orqali kanalni ulang."
+            logger.error(err_msg)
+            return False, err_msg, idea
+
+        source = "fallback"
+        final_html = build_portfolio_idea_fallback_html(idea)
+        if use_ai and hasattr(self.assistant, "generate_portfolio_idea_post"):
+            try:
+                res = self.assistant.generate_portfolio_idea_post(idea)
+                raw_ai = await res if inspect.isawaitable(res) else res
+                if isinstance(raw_ai, str) and raw_ai.strip():
+                    converted = to_new_uzbek_alphabet(raw_ai.strip())
+                    ok_html, cleaned, _ = validate_and_format_html(converted)
+                    if ok_html and cleaned.strip():
+                        final_html = enforce_telegram_length_limit(
+                            cleaned,
+                            max_chars=TELEGRAM_MESSAGE_LIMIT,
+                        )
+                        source = "gemini"
+            except Exception as exc:
+                logger.warning(f"AI generation error for portfolio idea #{idea['num']}: {exc}")
+                alert_kind = classify_gemini_alert_type(exc)
+                if alert_kind:
+                    title = (
+                        "Gemini API limiti tugadi (429 / quota)."
+                        if alert_kind == "gemini_limit"
+                        else "Gemini API javob vaqti tugadi (timeout)."
+                    )
+                    await self.alerts.send_alert(self.bot, alert_kind, title, str(exc))
+
+        try:
+            sent_msg = await self.bot.send_message(
+                chat_id=chan,
+                text=final_html,
+                parse_mode="HTML",
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
+            self.db.mark_idea_published(int(idea["id"]), post_date=effective_date)
+            post_link = _build_channel_post_link(sent_msg, chan)
+            logger.info(
+                f"💡 Portfolio idea #{idea['num']}/20 ({source}) published to {chan}."
+            )
+            try:
+                link_line = (
+                    f'\n🔗 <b>Havola:</b> <a href="{post_link}">Kanalda köriş</a>'
+                    if post_link
+                    else f"\n📢 <b>Kanal:</b> <code>{chan}</code>"
+                )
+                await self.bot.send_message(
+                    chat_id=self.owner_id,
+                    text=(
+                        f"💡 <b>AI Portfolio #{idea['num']}/20 kanalga çiqarildi! ({source})</b>\n"
+                        f"📌 <i>{html.escape(str(idea['title']))}</i>{link_line}"
+                    ),
+                    parse_mode="HTML",
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
+                )
+            except Exception as exc_notify:
+                logger.warning(f"Failed to notify owner after portfolio idea publish: {exc_notify}")
+
+            return True, f"✅ AI Portfolio ğoyasi #{idea['num']}/20 kanalga çiqarildi!", {
+                **idea,
+                "html": final_html,
+                "source": source,
+                "post_link": post_link,
+                "channel": chan,
+            }
+        except Exception as exc:
+            err_text = str(exc)
+            logger.error(f"❌ Failed to publish portfolio idea #{idea['num']}: {err_text}")
+            return False, f"Xatolik: {err_text}", idea
 
     async def _daily_media_news_job(self) -> None:
         """Triggered daily at 09:00 and 14:00 Asia/Tashkent to post 1 fresh real media news item."""

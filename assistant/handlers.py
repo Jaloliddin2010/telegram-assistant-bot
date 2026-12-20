@@ -1663,7 +1663,40 @@ def build_router(
                     pass
             await callback.answer("Bekor qilindi.")
 
-    # 6. Owner reply to an escalated [[ASK_OWNER]] client question
+    # 6. Owner-only AI Portfolio 20 ideas commands (/ideas, /idea_now)
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("ideas"))
+    async def cmd_ideas(message: Message) -> None:
+        ideas = db.list_ideas()
+        if not ideas:
+            await message.answer("ℹ️ Portfolio ğoyalari röyxati böş.")
+            return
+        published_cnt = sum(1 for item in ideas if item["status"] == "published")
+        pending_cnt = len(ideas) - published_cnt
+        lines = [
+            f"💡 <b>AI Portfolio: 20 ta ğoya</b> (Seshanba/Payshanba 18:30)",
+            f"📊 Çiqarilgan: <b>{published_cnt}/{len(ideas)}</b> | Navbatda: <b>{pending_cnt}</b>\n",
+        ]
+        for item in ideas:
+            icon = "✅" if item["status"] == "published" else "⏳"
+            title_escaped = html.escape(to_new_uzbek_alphabet(str(item["title"])))
+            lines.append(f"{icon} <b>#{item['num']}.</b> {title_escaped}")
+        out = to_new_uzbek_alphabet("\n".join(lines))
+        if len(out) > TELEGRAM_MESSAGE_LIMIT:
+            out = out[: TELEGRAM_MESSAGE_LIMIT - 3].rstrip() + "..."
+            out = balance_html_tags(out)
+        await message.answer(out, parse_mode="HTML")
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("idea_now"))
+    async def cmd_idea_now(message: Message, bot: Any) -> None:
+        wait_msg = await message.answer("⏳ Navbatdagi AI Portfolio ğoyasi tayyorlanmoqda...")
+        active_sched = scheduler or DailyChannelScheduler(bot, assistant, owner_id, db=db)
+        ok, msg, _ = await active_sched.publish_next_idea(use_ai=True)
+        try:
+            await wait_msg.edit_text(to_new_uzbek_alphabet(msg))
+        except Exception:
+            await message.answer(to_new_uzbek_alphabet(msg))
+
+    # 7. Owner reply to an escalated [[ASK_OWNER]] client question
     @router.message(
         F.chat.type == "private",
         F.from_user.id == owner_id,

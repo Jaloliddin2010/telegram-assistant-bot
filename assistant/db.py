@@ -27,6 +27,129 @@ from assistant.html_formatter import (
 
 DB_PATH_DEFAULT = Path("data/content_queue.db")
 
+PORTFOLIO_IDEAS_SEED: List[Dict[str, Any]] = [
+    {
+        "num": 1,
+        "title": "Cybersecurity Threat Detector — Kiberxavfsizlik tahdidlarini aniqlovchi",
+        "goal": "Tarmoq trafigi va phishing xabarlarni avtomatik aniqlash",
+        "tech_stack": "Python, Scikit-learn, PyTorch, LLM, FastAPI",
+    },
+    {
+        "num": 2,
+        "title": "Fake News Detector — Soxta xabarlarni aniqlovchi (RAG)",
+        "goal": "Manbalarni solishtirib yolg'on/manipulyativ xabarlarni tekshirish",
+        "tech_stack": "RAG, LangChain, veb-qidiruv API, NLP",
+    },
+    {
+        "num": 3,
+        "title": "Environmental Impact Analyzer — Atrof-muhitga ta'sir tahlilchisi",
+        "goal": "Biznes/qurilish loyihalarining ekologiya va uglerod izini hisoblash",
+        "tech_stack": "Pandas, LLM hisobot generatsiyasi, sun'iy yo'ldosh tasvirlari",
+    },
+    {
+        "num": 4,
+        "title": "Real-Time Video Analytics — Birgalikda ishlovchi video-agentlar",
+        "goal": "Kuzatuv kamerasida jonli videoni Multi-Agent tizimda tahlil qilish",
+        "tech_stack": "YOLOv8, OpenCV, CrewAI / LangGraph, WebSockets",
+    },
+    {
+        "num": 5,
+        "title": "Real-Time Anomaly Detection in IoT Networks — IoT anomal holatlarini aniqlash",
+        "goal": "Datchiklardan keladigan g'ayritabiiy o'zgarishlarni oldindan sezish",
+        "tech_stack": "Time-Series ML, Isolation Forest, LSTM, MQTT, Kafka, Streamlit",
+    },
+    {
+        "num": 6,
+        "title": "NMT Agent for Low-Resource Languages — Kam resursli tillar tarjimoni",
+        "goal": "O'zbek va qoraqalpoq kabi tillar uchun kontekstni tushunadigan tarjimon",
+        "tech_stack": "Hugging Face Transformers, NLLB, mBART, LoRA, RAG",
+    },
+    {
+        "num": 7,
+        "title": "Deepfake Detection — Rasm, audio va video haqiqiyligini tekshiruvchi",
+        "goal": "Media soxtalashtirilganini piksel va ovoz spektridan aniqlash",
+        "tech_stack": "Computer Vision, CNN, Vision Transformers, Audio spektr tahlili, Python",
+    },
+    {
+        "num": 8,
+        "title": "Deepfake Filter for Live Streams — Jonli efirlar uchun dipfeyk filtri",
+        "goal": "Zoom/Meet qo'ng'iroqlarida real vaqtdagi firibgarlikni fosh etish",
+        "tech_stack": "ONNX / TensorRT, WebRTC, OpenCV",
+    },
+    {
+        "num": 9,
+        "title": "Air Quality Monitoring & Prediction — Havo sifatini bashorat qilish",
+        "goal": "PM2.5 va gazlar darajasini tahlil qilib oldindan bashorat qilish",
+        "tech_stack": "Ekologiya API, Prophet / XGBoost, xarita vizualizatsiyasi",
+    },
+    {
+        "num": 10,
+        "title": "Forest Fire Prediction System — O'rmon yong'inlarini bashorat qilish",
+        "goal": "Harorat, namlik va sun'iy yo'ldosh rasmlari asosida xavfni aniqlash",
+        "tech_stack": "Geospatial, Random Forest / CNN, NASA FIRMS",
+    },
+    {
+        "num": 11,
+        "title": "Multimodal Voice + Vision Savdo Yordamchisi",
+        "goal": "Telegram botda rasm va ovoz orqali narx hisoblash va javob berish",
+        "tech_stack": "Gemini / GPT-4o Vision, Whisper, aiogram, FastAPI",
+    },
+    {
+        "num": 12,
+        "title": "AI PR Reviewer — Kod tekshiruvchi va xavfsizlik auditi agenti",
+        "goal": "GitHub PR'lardagi xato va xavfsizlik teshiklarini avtomatik topish",
+        "tech_stack": "GitHub Webhooks, LLM Agentlar, AST, Python",
+    },
+    {
+        "num": 13,
+        "title": "O'zbek Tilidagi Shartnoma Tahlilchisi (Contract RAG)",
+        "goal": "PDF shartnomalardagi xavfli bandlar va jarimalarni oddiy tilda tushuntirish",
+        "tech_stack": "Hybrid RAG, Qdrant / ChromaDB, OCR, LLM",
+    },
+    {
+        "num": 14,
+        "title": "Avtonom Ma'lumotlar Tahlilchisi (Text-to-SQL & Dashboard Agent)",
+        "goal": "Oddiy savol yozib, bazadan tayyor SQL va grafik olish",
+        "tech_stack": "LangGraph, PostgreSQL / SQLite, Plotly",
+    },
+    {
+        "num": 15,
+        "title": "AI Intervyu Simulyatori va Rezyume Moslashtiruvchi",
+        "goal": "Vakansiya va rezyume asosida ovozli texnik suhbat va baholash",
+        "tech_stack": "Speech-to-Text, Text-to-Speech, LLM, React / Next.js",
+    },
+    {
+        "num": 16,
+        "title": "Aqlli Qishloq xo'jaligi — O'simlik kasalliklarini aniqlovchi",
+        "goal": "Barg rasmiga qarab kasallik va dori tavsiyasini o'zbekcha berish",
+        "tech_stack": "MobileNet / EfficientNet, Telegram Mini App",
+    },
+    {
+        "num": 17,
+        "title": "LLM Xavfsizlik Qalqoni (Prompt Injection & PII Guardrail)",
+        "goal": "Chatbotni aldash urinishlari va shaxsiy ma'lumot sizib chiqishidan himoya",
+        "tech_stack": "DeBERTa, Regex/NER, FastAPI middleware",
+    },
+    {
+        "num": 18,
+        "title": "Shaxsiy Bilimlar Bazasi — Multi-Source RAG (\"Ikkinchi Miya\")",
+        "goal": "YouTube, PDF va ovozli eslatmalardan manbali qidiruv tizimi",
+        "tech_stack": "Whisper, YouTube Transcript API, Embeddings, Semantic Search",
+    },
+    {
+        "num": 19,
+        "title": "E-Commerce Dinamik Narx va Talab Bashoratchisi",
+        "goal": "Savdo va mavsumga qarab chegirma/narx oshirish tavsiyasini berish",
+        "tech_stack": "LightGBM / CatBoost, Python, API",
+    },
+    {
+        "num": 20,
+        "title": "Autonomous Research Crew — Ko'p agentli bozor tadqiqotchisi",
+        "goal": "Bitta biznes g'oyadan raqobatchilar tahlili va biznes-reja PDF yaratish",
+        "tech_stack": "CrewAI / AutoGen, Tavily Search API, Markdown-to-PDF",
+    },
+]
+
 # 30-Day Content Plan Specifications — Unified @Jumanazarov_Coder Brand Style (20:00 Asia/Tashkent)
 PLAN_TOPICS_30_DAYS = [
     {
@@ -1392,6 +1515,17 @@ class ContentQueueDB:
                     answered_at TEXT
                 );
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS portfolio_ideas (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    num INTEGER UNIQUE NOT NULL,
+                    title TEXT NOT NULL,
+                    goal TEXT NOT NULL,
+                    tech_stack TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    published_at TEXT
+                );
+            """)
             # Non-destructive upgrade for pre-existing channel_polls tables
             cp_cols = {
                 row[1]
@@ -1410,6 +1544,7 @@ class ContentQueueDB:
         # Seed only if empty / missing dates, then migrate pending items non-destructively
         self.seed_30_days()
         self.seed_special_december_posts()
+        self.seed_portfolio_ideas()
         self._sync_pending_to_unified_brand()
 
     def seed_30_days(self, force_reset: bool = False) -> None:
@@ -1659,6 +1794,98 @@ class ContentQueueDB:
                 tuple(cleaned),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    # --- AI Portfolio: 20 Ideas (portfolio_ideas) ---
+
+    def seed_portfolio_ideas(self) -> int:
+        """Seed the initial 20 portfolio ideas ONLY when portfolio_ideas table is empty."""
+        with closing(self._get_connection()) as conn:
+            count = conn.execute("SELECT COUNT(*) FROM portfolio_ideas").fetchone()[0]
+            if count > 0:
+                return 0
+            conn.executemany(
+                """
+                INSERT INTO portfolio_ideas (num, title, goal, tech_stack, status)
+                VALUES (?, ?, ?, ?, 'pending')
+                """,
+                [
+                    (item["num"], item["title"], item["goal"], item["tech_stack"])
+                    for item in PORTFOLIO_IDEAS_SEED
+                ],
+            )
+            conn.commit()
+            return len(PORTFOLIO_IDEAS_SEED)
+
+    def get_next_idea(self) -> Optional[Dict[str, Any]]:
+        """Return the lowest-numbered pending portfolio idea."""
+        with closing(self._get_connection()) as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM portfolio_ideas
+                WHERE status = 'pending'
+                ORDER BY num ASC
+                LIMIT 1
+                """
+            ).fetchone()
+            return dict(row) if row else None
+
+    def mark_idea_published(
+        self,
+        idea_id: int,
+        published_at: Optional[str] = None,
+        *,
+        post_date: Optional[str] = None,
+    ) -> None:
+        """Mark a portfolio idea as published and persist last_portfolio_idea_date."""
+        if not published_at:
+            published_at = self._now_tashkent_str()
+        date_str = post_date or published_at[:10]
+        now_str = self._now_tashkent_str()
+
+        with closing(self._get_connection()) as conn:
+            conn.execute(
+                """
+                UPDATE portfolio_ideas
+                SET status = 'published', published_at = ?
+                WHERE id = ?
+                """,
+                (published_at, int(idea_id)),
+            )
+            conn.execute(
+                """
+                INSERT INTO scheduler_meta (key, value, updated_at)
+                VALUES ('last_portfolio_idea_date', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at
+                """,
+                (date_str, now_str),
+            )
+            conn.commit()
+
+    def list_ideas(self) -> List[Dict[str, Any]]:
+        """Return all portfolio ideas ordered by num."""
+        with closing(self._get_connection()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM portfolio_ideas ORDER BY num ASC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def has_portfolio_idea_for_date(self, date_str: str) -> bool:
+        """Return True if a portfolio idea was already published for date_str (YYYY-MM-DD)."""
+        target = date_str[:10]
+        if self.get_meta("last_portfolio_idea_date") == target:
+            return True
+        with closing(self._get_connection()) as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM portfolio_ideas
+                WHERE status = 'published' AND published_at LIKE ?
+                LIMIT 1
+                """,
+                (f"{target}%",),
+            ).fetchone()
+            return row is not None
 
     def mark_failed(self, day_number: int, error_message: str) -> None:
         """Mark post as failed with error details."""

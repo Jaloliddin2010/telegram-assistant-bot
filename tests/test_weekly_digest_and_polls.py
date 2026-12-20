@@ -689,6 +689,7 @@ async def test_scheduler_registers_all_five_jobs_and_preserves_existing_progress
             "auto_db_backup_2330",
             "daily_media_news_0900",
             "daily_media_news_1400",
+            "portfolio_idea_tue_thu_1830",
         }
         f_daily = {f.name: str(f) for f in jobs["daily_channel_post_2000"].trigger.fields}
         f_spec = {f.name: str(f) for f in jobs["december_special_post_2300"].trigger.fields}

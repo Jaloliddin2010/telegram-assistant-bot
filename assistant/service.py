@@ -35,6 +35,7 @@ from assistant.prompts import (
     build_comment_reply_prompt,
     build_image_prompt_for_topic,
     build_instagram_prompt,
+    build_portfolio_idea_prompt,
     build_special_channel_post_prompt,
     build_system_prompt,
     build_user_prompt,
@@ -398,6 +399,14 @@ class Assistant:
         sys_p, usr_p = build_instagram_prompt(profile, source_text, channel_rules=rules)
         raw = await self.generator.generate(sys_p, usr_p)
         return to_new_uzbek_alphabet(raw or "", preserve_fenced_markdown=True)
+
+    async def generate_portfolio_idea_post(self, idea: Dict[str, Any]) -> str:
+        """Generate an 'AI Portfolio: 20 ta ğoya' Build in Public Telegram HTML post."""
+        profile = read_profile(self.settings.profile_path)
+        rules = self.read_channel_rules()
+        sys_p, usr_p = build_portfolio_idea_prompt(profile, idea, channel_rules=rules)
+        raw = await self.generator.generate(sys_p, usr_p)
+        return to_new_uzbek_alphabet(raw or "")
 
     async def generate_channel_image_prompt(self, topic: str, post_text: str) -> str:
         """Generate an English Imagen 3 prompt matching the dark-mode poster template."""

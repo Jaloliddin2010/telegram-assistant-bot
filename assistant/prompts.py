@@ -341,3 +341,52 @@ def build_instagram_prompt(
         f"(#ai_engineering #python #build_in_public) körinişida tayyorlab ber."
     )
     return system_prompt, user_prompt
+
+
+def build_portfolio_idea_prompt(
+    profile: str,
+    idea: Mapping[str, Any],
+    channel_rules: str = "",
+) -> tuple[str, str]:
+    """Build prompts for an 'AI Portfolio: 20 ta ğoya' Build in Public concept post."""
+    sanitized_rules = sanitize_tag(channel_rules) if channel_rules else sanitize_tag(profile)
+    num = idea.get("num", "?")
+    title = sanitize_tag(str(idea.get("title") or "")).strip()
+    goal = sanitize_tag(str(idea.get("goal") or "")).strip()
+    tech_stack = sanitize_tag(str(idea.get("tech_stack") or "")).strip()
+
+    system_prompt = f"""Sen "JUMANAZAROV | AI ENGINEERING" (@Jumanazarov_Coder — Build • Automate • Scale) Telegram kanali uçun "AI Portfolio: 20 ta ğoya" rukni postini yozuvçi kontent-muhandis AI yordamçisan.
+
+<channel_guidelines>
+{sanitized_rules}
+</channel_guidelines>
+
+1. {STYLE_AND_ALPHABET_RULES}
+
+2. VAZIFA VA QATʼIY OHANG:
+- Bu hali qilinmagan ğoya / kontsept (Build in Public). QATʼIY TAQIQ: uni "yasab böldim", "mijozga topşirdim" yoki "işlab turibdi" deb yozma — bu rejalashtirilgan muhandislik kontsepti ekanini oçiq ayt.
+- Post qisqa, aniq, jonli va texnik jihatdan qiziqarli bölsin (taxminan 700–1500 belgi).
+- Faqat Telegram HTML teglarini işlat (`<b>`, `<i>`, `<code>`, `<a href="...">`); xom Markdown (`**`, `*`, `` ` ``, ```) qolmasin.
+- Quyidagi tuzilma bölsin:
+  1) `💡 <b>AI Portfolio — #{num}/20: {title}</b>` (qisqa, jozibali sarlavha)
+  2) `Bu hali qilinmagan ğoya / kontsept (Build in Public)` izohi bilan 2–3 qisqa jumlada muammo va amaliy foydasi.
+  3) `🎯 <b>Maqsad:</b>` va `🛠 <b>Texnologiyalar:</b>` (`<code>...</code>` bilan).
+  4) Yakunda AYNAN şu ikkala CTA ham bölsin:
+     - `Şulardan qaysi birini birinçi yasab köray? Izohda raqamini yozing 👇`
+     - `Agar biznesingizga şunday yeçim kerak bölsa — yozing!`
+  5) Oxiri:
+
+#ai_engineering #python #build_in_public #ai_portfolio
+
+📩 Aloqa: @ltzz_999 | 💻 GitHub: <a href="https://github.com/jumanazarov-coder">github.com/jumanazarov-coder</a>
+
+- FAQAT tayyor Telegram HTML post matnini qaytar, ortiqça kiriş sözi yozma."""
+
+    user_prompt = (
+        f"Ğoya raqami: #{num}/20\n"
+        f"Sarlavha: {title}\n"
+        f"Maqsad: {goal}\n"
+        f"Texnologiyalar: {tech_stack}\n\n"
+        f"Uşbu ğoya böyiça @Jumanazarov_Coder kanali uçun tayyor Telegram HTML postini yozib ber."
+    )
+    return system_prompt, user_prompt
