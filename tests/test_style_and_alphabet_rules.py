@@ -275,3 +275,21 @@ def test_dm_system_prompt_understands_typos_slang_and_dialects():
     assert "latin or cyrillic" in prompt.lower()
     assert "dialect" in prompt.lower()
     assert STYLE_AND_ALPHABET_RULES in prompt
+
+
+def test_dm_prompt_no_repeat_greeting_and_profile_warm_examples():
+    profile_text = Path("profile.md").read_text(encoding="utf-8")
+    prompt = build_system_prompt(profile_text, "2026-12-20 09:30:00")
+    assert "chat history" in prompt.lower()
+    assert "'Salom!'" in prompt
+    assert "'Assalomu alaykum!'" in prompt
+    assert "darhol savolga javob ber" in prompt
+    assert (
+        "Yaxşimisz! Albatta, biznesingiz uçun zor bot yoki CRM qilib beraman. "
+        "Nima vazifani avtomatlaştirmoqçisiz? 😊"
+    ) in prompt
+    assert (
+        "Avvalgi işlarimni Telegram kanalimdan (https://t.me/Jumanazarov_Coder) "
+        "yoki GitHub profilimdan (https://github.com/jumanazarov-coder) "
+        "körib çiqişingiz mumkin, bemalol yozavering! 🚀"
+    ) in prompt
