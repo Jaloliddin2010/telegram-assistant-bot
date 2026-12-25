@@ -293,3 +293,12 @@ def test_dm_prompt_no_repeat_greeting_and_profile_warm_examples():
         "yoki GitHub profilimdan (https://github.com/jumanazarov-coder) "
         "körib çiqişingiz mumkin, bemalol yozavering! 🚀"
     ) in prompt
+
+
+def test_dm_prompt_handles_khorezm_dialect_and_no_ask_owner_on_casual_chat():
+    profile_text = Path("profile.md").read_text(encoding="utf-8")
+    prompt = build_system_prompt(profile_text, "2026-12-25 21:35:00")
+    assert "Òzi wun gòrmaka arinb durvadim" in prompt
+    assert "erinib turuvdim" in prompt
+    assert "never return [[ask_owner]] for casual everyday chat" in prompt.lower()
+    assert "banter, jokes, reactions" in prompt.lower()
