@@ -457,6 +457,7 @@ class Assistant:
         """Process incoming business message through the 12-step lifecycle."""
         conn_id = getattr(message, "business_connection_id", None)
         if not conn_id:
+            logger.warning("Dropping business_message without business_connection_id.")
             return self._record_outcome(Outcome.no_connection)
 
         chat_id = message.chat.id
@@ -465,12 +466,14 @@ class Assistant:
 
         # 2. Duplicate check BEFORE any await
         if not self.seen.first_time(dup_key):
+            logger.info(f"Skipping duplicate business_message: {dup_key}")
             return self._record_outcome(Outcome.duplicate)
 
         # 3. Check for bot senders
         if getattr(message, "sender_business_bot", None) or (
             message.from_user and message.from_user.is_bot
         ):
+            logger.info(f"Ignoring bot sender in business_message chat_id={chat_id} msg_id={msg_id}")
             return self._record_outcome(Outcome.ignored_bot)
 
         # 4. Lookup connection
@@ -485,14 +488,20 @@ class Assistant:
 
         conn_user_id = getattr(getattr(conn, "user", None), "id", None)
         if conn_user_id != self.settings.owner_id:
+            logger.warning(
+                f"Ignoring foreign business connection {conn_id} "
+                f"(user_id={conn_user_id}, expected={self.settings.owner_id})."
+            )
             return self._record_outcome(Outcome.foreign_connection)
 
         if not getattr(conn, "is_enabled", False):
+            logger.warning(f"Business connection {conn_id} is disabled; ignoring chat_id={chat_id}.")
             return self._record_outcome(Outcome.connection_disabled)
 
         # 5. Extract message text
         incoming_text = describe(message)
         if incoming_text is None:
+            logger.info(f"Ignoring unsupported service business_message chat_id={chat_id} msg_id={msg_id}")
             return self._record_outcome(Outcome.unsupported)
 
         now = self.clock()
@@ -534,18 +543,30 @@ class Assistant:
 
         # 8. Fast-path block checks before waiting on debounce
         if self.state.paused:
+            logger.info(f"DM skipped (paused) chat_id={chat_id}")
             return self._record_outcome(Outcome.paused)
 
         if self.state.limit_until > now:
+            logger.info(f"DM skipped (rate limited until {self.state.limit_until:.0f}) chat_id={chat_id}")
             return self._record_outcome(Outcome.limited)
 
-        if self.takeovers.get(chat_id, 0.0) > now:
-            return self._record_outcome(Outcome.owner_active)
+        takeover_until = self.takeovers.get(chat_id)
+        if takeover_until is not None:
+            if takeover_until > now:
+                logger.info(
+                    f"DM skipped (owner takeover active, {takeover_until - now:.1f}s left) chat_id={chat_id}"
+                )
+                return self._record_outcome(Outcome.owner_active)
+            self.takeovers.pop(chat_id, None)
 
         # Debounce rapid consecutive messages per chat via tracked background task
         debounce_seconds = self.settings.debounce_seconds
         if debounce_seconds > 0:
             seq = self._cancel_debounce(hist_key)
+            logger.info(
+                f"Scheduled DM debounce chat_id={chat_id} conn_id={conn_id} "
+                f"seq={seq} delay={debounce_seconds:.2f}s text_len={len(incoming_text)}"
+            )
             task = asyncio.create_task(
                 self._run_debounced_turn(
                     bot=bot,
@@ -595,6 +616,7 @@ class Assistant:
         if self._debounce_seq.get(hist_key) != seq:
             return Outcome.debounced
 
+        logger.info(f"Debounce elapsed for chat_id={chat_id} seq={seq}; processing DM turn.")
         current_task = asyncio.current_task()
         if current_task is not None and self._debounce_tasks.get(hist_key) is current_task:
             self._debounce_tasks.pop(hist_key, None)
@@ -627,14 +649,21 @@ class Assistant:
         async with lock:
             now = self.clock()
             if self.state.paused:
+                logger.info(f"DM turn skipped (paused) chat_id={chat_id}")
                 return self._record_outcome(Outcome.paused)
 
             if self.state.limit_until > now:
+                logger.info(f"DM turn skipped (rate limited) chat_id={chat_id}")
                 return self._record_outcome(Outcome.limited)
 
-            takeover_until = self.takeovers.get(chat_id, 0.0)
-            if takeover_until > now:
-                return self._record_outcome(Outcome.owner_active)
+            takeover_until = self.takeovers.get(chat_id)
+            if takeover_until is not None:
+                if takeover_until > now:
+                    logger.info(
+                        f"DM turn skipped (owner takeover active, {takeover_until - now:.1f}s left) chat_id={chat_id}"
+                    )
+                    return self._record_outcome(Outcome.owner_active)
+                self.takeovers.pop(chat_id, None)
 
             # 10. Generate reply
             profile = read_profile(self.settings.profile_path)
@@ -667,7 +696,9 @@ class Assistant:
                 )
                 return self._record_outcome(Outcome.error)
             except GeminiError as e:
-                logger.error(f"Gemini error: {e.message}")
+                logger.error(
+                    f"Gemini error (chat_id={chat_id}, model={self.settings.gemini_model}): {e.message}"
+                )
                 alert_kind = classify_gemini_alert_type(e)
                 if alert_kind:
                     title = (
@@ -680,11 +711,21 @@ class Assistant:
                     await self.alerts.send_alert(bot, "gemini_error", "Gemini API xatosi yuz berdi.", e.message)
                 return self._record_outcome(Outcome.error)
             except Exception as e:
-                logger.error(f"Unexpected generation error: {e}")
+                logger.exception(
+                    f"Unexpected Gemini generation error (chat_id={chat_id}, model={self.settings.gemini_model}): {e}"
+                )
                 return self._record_outcome(Outcome.error)
 
-            # 10. Check if Gemini escalated to owner or skipped
-            if reply and ASK_OWNER_TOKEN in reply:
+            # 10. Check if Gemini returned empty/None, escalated to owner, or explicitly skipped
+            if reply is None or not str(reply).strip():
+                logger.warning(
+                    f"Gemini returned None/empty reply (chat_id={chat_id}, model={self.settings.gemini_model}); "
+                    "not silently skipping."
+                )
+                return self._record_outcome(Outcome.error)
+
+            reply_text = str(reply)
+            if ASK_OWNER_TOKEN in reply_text:
                 return await self._escalate_to_owner(
                     bot=bot,
                     conn_id=conn_id,
@@ -697,11 +738,12 @@ class Assistant:
                     now=now,
                 )
 
-            if not reply or reply.strip() == SKIP_TOKEN:
+            if reply_text.strip() == SKIP_TOKEN:
+                logger.info(f"Gemini returned [SKIP] for chat_id={chat_id} (text_len={len(incoming_text)}).")
                 return self._record_outcome(Outcome.skipped)
 
             clean_reply = enforce_new_uzbek_post_processing(
-                reply.strip(),
+                reply_text.strip(),
                 preserve_fenced_markdown=True,
             )
             preview = Preview(
@@ -747,6 +789,11 @@ class Assistant:
                 or not getattr(fresh_conn, "is_enabled", False)
                 or not can_reply(fresh_conn)
             ):
+                logger.warning(
+                    f"Cannot auto-reply on conn_id={conn_id} chat_id={chat_id}: "
+                    f"user_id={fresh_user_id} expected={self.settings.owner_id} "
+                    f"enabled={getattr(fresh_conn, 'is_enabled', False)} can_reply={can_reply(fresh_conn)}"
+                )
                 preview.note = "Permission denied or connection disabled."
                 self.preview_sink(preview)
                 return self._record_outcome(Outcome.permission_denied)
@@ -761,6 +808,9 @@ class Assistant:
                         text=chunk,
                         business_connection_id=conn_id,
                     )
+                logger.info(
+                    f"Sent DM reply chat_id={chat_id} conn_id={conn_id} len={len(clean_reply)}"
+                )
             except TelegramAPIError as e:
                 logger.error(f"Telegram API error when sending reply: {e}")
                 return self._record_outcome(Outcome.error)

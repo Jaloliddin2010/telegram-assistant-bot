@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import time
 from typing import Any, Optional
+
+logger = logging.getLogger("gemini")
 
 
 class GeminiError(Exception):
@@ -101,7 +104,14 @@ def classify_failure(
             detail=cleaned[:300],
         )
 
-    # 3. Generic error
+    # 3. Model not found (404)
+    if status == 404 or re.search(r"\b404\b|not[ _-]?found", cleaned, re.IGNORECASE):
+        return GeminiError(
+            f"Gemini model not found (404). Verify GEMINI_MODEL. Detail: {cleaned[:300]}",
+            detail=cleaned[:300],
+        )
+
+    # 4. Generic error
     return GeminiError(cleaned[:500], detail=cleaned[:300])
 
 
@@ -201,6 +211,12 @@ class GeminiClient:
                         timeout=per_attempt_sec,
                     )
                     if not resp or not resp.text:
+                        logger.error(
+                            "Gemini returned empty/None response (model=%s, attempt=%d/%d).",
+                            self.model,
+                            attempt + 1,
+                            max_retries,
+                        )
                         raise GeminiError("Gemini returned an empty response.")
                     return str(resp.text).strip()
                 except (asyncio.TimeoutError, TimeoutError) as te:

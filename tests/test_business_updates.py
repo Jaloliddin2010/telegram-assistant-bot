@@ -326,6 +326,86 @@ async def test_dm_debounce_cancelled_when_owner_replies_during_wait(make_harness
 
 
 @pytest.mark.asyncio
+async def test_single_short_dm_replies_and_logs_errors_clearly(make_harness, caplog):
+    import logging
+    from unittest.mock import AsyncMock
+    from assistant.gemini_client import classify_failure
+
+    caplog.set_level(logging.INFO)
+    harness = make_harness(
+        auto_send=True,
+        responses=[
+            "Va alaykum assalom! Qanday yordam kerak? 😊",
+            GeminiError("404 NOT_FOUND model missing"),
+            "Albatta, yozavering!",
+        ],
+    )
+    conn = harness.set_connection("conn_short_1")
+    await harness.feed_connection_update(conn)
+    assert "conn_short_1" in harness.assistant.connections
+
+    # 1. Single short DM ("salom") with DEBOUNCE_SECONDS=1.0 replies automatically without waiting for 2nd message
+    outcome1 = await harness.feed_business_message(
+        "salom",
+        from_id=6101,
+        chat_id=6101,
+        message_id=1,
+        connection_id="conn_short_1",
+        wait_for_debounce=True,
+    )
+    assert outcome1 == Outcome.sent
+    send_calls = [r for r in harness.session.requests if isinstance(r, SendMessage) and r.chat_id == 6101]
+    assert len(send_calls) == 1
+    assert send_calls[0].business_connection_id == "conn_short_1"
+    assert "Sent DM reply" in caplog.text
+
+    # 2. Gemini returning None must NOT be silently swallowed as skipped
+    orig_generate = harness.generator.generate
+    harness.generator.generate = AsyncMock(return_value=None)
+    try:
+        outcome2 = await harness.feed_business_message(
+            "narxi qancha?",
+            from_id=6102,
+            chat_id=6102,
+            message_id=2,
+            connection_id="conn_short_1",
+            wait_for_debounce=True,
+        )
+    finally:
+        harness.generator.generate = orig_generate
+    assert outcome2 == Outcome.error
+    assert "None/empty reply" in caplog.text
+
+    # 3. 404 model error is explicitly classified and logged
+    err_404 = classify_failure("models/bad-model is not found", status=404)
+    assert "404" in err_404.message and "GEMINI_MODEL" in err_404.message
+
+    outcome3 = await harness.feed_business_message(
+        "bot kerak",
+        from_id=6103,
+        chat_id=6103,
+        message_id=3,
+        connection_id="conn_short_1",
+        wait_for_debounce=True,
+    )
+    assert outcome3 == Outcome.error
+    assert "404 NOT_FOUND" in caplog.text
+
+    # 4. Expired owner takeover entry is cleaned up and never blocks a single DM
+    harness.assistant.takeovers[6104] = harness.clock() - 5.0
+    outcome4 = await harness.feed_business_message(
+        "salom, savolim bor",
+        from_id=6104,
+        chat_id=6104,
+        message_id=4,
+        connection_id="conn_short_1",
+        wait_for_debounce=True,
+    )
+    assert outcome4 == Outcome.sent
+    assert 6104 not in harness.assistant.takeovers
+
+
+@pytest.mark.asyncio
 async def test_ignored_bot_messages(make_harness):
     harness = make_harness()
     harness.set_connection("conn_1")

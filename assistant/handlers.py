@@ -134,11 +134,26 @@ def build_router(
     # 1. Business Connection Update
     @router.business_connection()
     async def handle_business_connection(connection: BusinessConnection) -> None:
+        logger.info(
+            "Received business_connection update: id=%s user_id=%s enabled=%s",
+            getattr(connection, "id", None),
+            getattr(getattr(connection, "user", None), "id", None),
+            getattr(connection, "is_enabled", None),
+        )
         assistant.on_business_connection(connection)
 
     # 2. Business Message Update
     @router.business_message()
     async def handle_business_message(message: Message, bot: Any) -> None:
+        msg_text = getattr(message, "text", None) or getattr(message, "caption", None) or ""
+        logger.info(
+            "Received business_message: conn_id=%s chat_id=%s msg_id=%s from_id=%s text_len=%d",
+            getattr(message, "business_connection_id", None),
+            getattr(getattr(message, "chat", None), "id", None),
+            getattr(message, "message_id", None),
+            getattr(getattr(message, "from_user", None), "id", None),
+            len(msg_text),
+        )
         await assistant.on_business_message(bot, message)
 
     # 3. Direct Commands from Owner
