@@ -17,6 +17,7 @@ from assistant.html_formatter import (
     to_new_uzbek_alphabet,
 )
 from assistant.prompts import (
+    DM_STYLE_AND_ALPHABET_RULES,
     STYLE_AND_ALPHABET_RULES,
     build_channel_post_prompt,
     build_comment_reply_prompt,
@@ -70,13 +71,13 @@ def test_all_uzbek_prompt_builders_include_central_rules():
     comment_sys, _ = build_comment_reply_prompt("Profil", "Post", "Savol", "Ali")
 
     for name, prompt in (
-        ("dm", dm_sys),
         ("channel", chan_sys),
         ("special", spec_sys),
         ("digest", digest_sys),
         ("comment", comment_sys),
     ):
         assert STYLE_AND_ALPHABET_RULES in prompt, f"{name} prompt missing STYLE_AND_ALPHABET_RULES"
+    assert DM_STYLE_AND_ALPHABET_RULES in dm_sys
 
 
 def test_to_new_uzbek_alphabet_protects_code_urls_handles_and_commands():
@@ -271,10 +272,9 @@ def test_dm_system_prompt_understands_typos_slang_and_dialects():
     ):
         assert sample in prompt, f"Missing shorthand example: {sample}"
     assert "tushunmadim" in prompt.lower()
-    assert "tuşunmadim" in prompt.lower()
     assert "latin or cyrillic" in prompt.lower()
     assert "dialect" in prompt.lower()
-    assert STYLE_AND_ALPHABET_RULES in prompt
+    assert DM_STYLE_AND_ALPHABET_RULES in prompt
 
 
 def test_dm_prompt_no_repeat_greeting_and_profile_warm_examples():
@@ -309,3 +309,15 @@ def test_dm_prompt_restricts_skip_and_replies_to_short_messages():
     assert "spam" in low
     assert "emoji/sticker-only" in low
     assert '"rahmat" / "xayr"' in low
+
+    # Gibberish / unintelligible text must ask to rephrase instead of [[ASK_OWNER]]
+    assert '"aloo ef gr"' in low
+    assert '"asdf"' in low
+    assert "Uzr, xabaringizni yaxshi tushunmadim. Qaytadan aniqroq yozib yuborasizmi?" in prompt
+    assert "do not disturb the owner" in low
+
+    # Standard Uzbek Latin rules in DM system prompt (no Turkish letters outside profile/rules quote)
+    dm_without_profile = build_system_prompt("Ism: Jaloliddin", "2026-12-30 10:45:00")
+    instructions_part = dm_without_profile.split(DM_STYLE_AND_ALPHABET_RULES)[0]
+    for bad in ("ş", "ç", "ğ", "ö", "ü", "ı", "Ş", "Ç", "Ğ", "Ö", "Ü", "İ"):
+        assert bad not in instructions_part, f"Turkish letter {bad!r} found in DM instructions"
