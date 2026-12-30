@@ -25,18 +25,18 @@ def test_prompt_forbids_dodging_and_requires_ask_owner_marker():
     profile_text = Path("profile.md").read_text(encoding="utf-8")
     assert ASK_OWNER_TOKEN in profile_text
     assert "Jaloliddin Jumanazarov" in profile_text
-    assert "1Z0-1157-26" in profile_text
-    assert "09:00 dan 23:00" in profile_text
-    assert "https://t.me/Jumanazarov_Coder" in profile_text
-    assert "https://github.com/jumanazarov-coder" in profile_text
-    assert "MarkazPro CRM" in profile_text
+    assert "JUMANAZAROV" in profile_text
+    assert "06:00 – 23:00" in profile_text
+    assert "$150 – $2000" in profile_text
+    assert "@jumanazarov.coder" in profile_text
+    assert "efootball kir" in profile_text
+    assert "aloo ef gr" in profile_text
     assert "Jaloliddinning o'zi bilan kelishib olishingiz kerak" not in profile_text
     assert "Jaloliddinning o'zi bilan bog'lanib ko'ring" not in profile_text
 
     loaded_prompt = build_system_prompt(profile_text, "2026-12-19 23:08:00")
     assert loaded_prompt.count(ASK_OWNER_TOKEN) >= 3
     assert "NEVER return [[ASK_OWNER]]" in loaded_prompt
-    assert "MarkazPro CRM" in loaded_prompt
     assert "09:00-23:00" in loaded_prompt
     assert "Return [[ASK_OWNER]] ONLY" in loaded_prompt
 
