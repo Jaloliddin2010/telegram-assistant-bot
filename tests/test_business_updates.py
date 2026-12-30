@@ -36,12 +36,12 @@ async def test_preview_mode_does_not_send_and_appends_file(make_harness):
 
     # Preview sink was called
     assert len(harness.previews) == 1
-    assert harness.previews[0].reply == "Salom, yaxshimisiz!"
+    assert harness.previews[0].reply == "Salom, yaxşimisiz!"
 
     # Written to previews.jsonl
     previews_file = harness.data_dir / "previews.jsonl"
     assert previews_file.exists()
-    assert "Salom, yaxshimisiz!" in previews_file.read_text(encoding="utf-8")
+    assert "Salom, yaxşimisiz!" in previews_file.read_text(encoding="utf-8")
 
     # Unsent reply must NOT be in history
     history = harness.assistant.history.get("conn_1:1001")
@@ -406,40 +406,37 @@ async def test_single_short_dm_replies_and_logs_errors_clearly(make_harness, cap
 
 
 @pytest.mark.asyncio
-async def test_dm_standard_uzbek_latin_strips_turkish_letters(make_harness):
-    from assistant.service import to_standard_uzbek_latin
+async def test_dm_enforces_new_uzbek_latin_and_preserves_cyrillic_and_urls(make_harness):
+    from assistant.service import enforce_new_uzbek_post_processing
 
-    # Turkish diacritics converted to standard Uzbek Latin; URLs/handles/commands/Cyrillic preserved
     raw = (
-        "Yaxşımısız, çiroyli ğoya öylab ülgürdingiz! "
-        "Köring: https://example.com/ş_path @shohruh_dev /show_status"
+        "Yaxshimisiz, chiroyli g'oya o'ylab ko'rdingiz! "
+        "Ko'ring: https://example.com/sh_path @shohruh_dev /show_status"
     )
-    cleaned = to_standard_uzbek_latin(raw)
-    for bad in ("ş", "ç", "ğ", "ö", "ü", "ı", "Ş", "Ç", "Ğ", "Ö", "Ü", "İ"):
-        assert bad not in cleaned.replace("https://example.com/ş_path", "")
-    assert "Yaxshimisiz, chiroyli g'oya o'ylab ulgurdingiz!" in cleaned
-    assert "https://example.com/ş_path" in cleaned
+    cleaned = enforce_new_uzbek_post_processing(raw)
+    assert "Yaxşimisiz, çiroyli ğoya öylab kördingiz!" in cleaned
+    assert "https://example.com/sh_path" in cleaned
     assert "@shohruh_dev" in cleaned
     assert "/show_status" in cleaned
-    assert to_standard_uzbek_latin("Здравствуйте! Как дела?") == "Здравствуйте! Как дела?"
+    assert enforce_new_uzbek_post_processing("Здравствуйте! Как дела?") == "Здравствуйте! Как дела?"
 
-    # End-to-end DM reply strips Turkish letters before sending
+    # End-to-end DM reply converts legacy Uzbek to New Uzbek Latin (ş, ç, ğ, ö)
     harness = make_harness(
         auto_send=True,
-        responses=["Hozir tekşirib, çiroyli ğoya öylab javob beraman!"],
+        responses=["Hozir tekshirib, chiroyli g'oya o'ylab javob beraman!"],
         overrides={"debounce_seconds": 0.0},
     )
-    harness.set_connection("conn_std")
+    harness.set_connection("conn_new_uz")
     outcome = await harness.feed_business_message(
         "salom",
         from_id=6201,
         chat_id=6201,
         message_id=1,
-        connection_id="conn_std",
+        connection_id="conn_new_uz",
     )
     assert outcome == Outcome.sent
     sent = next(r for r in harness.session.requests if isinstance(r, SendMessage) and r.chat_id == 6201)
-    assert sent.text == "Hozir tekshirib, chiroyli g'oya o'ylab javob beraman!"
+    assert sent.text == "Hozir tekşirib, çiroyli ğoya öylab javob beraman!"
 
 
 @pytest.mark.asyncio

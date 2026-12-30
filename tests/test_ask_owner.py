@@ -37,7 +37,7 @@ def test_prompt_forbids_dodging_and_requires_ask_owner_marker():
     loaded_prompt = build_system_prompt(profile_text, "2026-12-19 23:08:00")
     assert loaded_prompt.count(ASK_OWNER_TOKEN) >= 3
     assert "NEVER return [[ASK_OWNER]]" in loaded_prompt
-    assert "09:00-23:00" in loaded_prompt
+    assert "06:00 – 23:00" in loaded_prompt
     assert "Return [[ASK_OWNER]] ONLY" in loaded_prompt
 
 
@@ -72,7 +72,7 @@ async def test_ask_owner_escalation_and_owner_reply_forwarding_auto_send(make_ha
     assert "❓ Mijoz savoli (#1, @ali_dev): Aniq narxi necha pul?" in owner_req.text
     assert "reply qilib javob yozing" in owner_req.text
     assert client_holding.business_connection_id == "conn_1"
-    assert "Hozir aniq javobini tekshirib, sizga yozaman." == client_holding.text
+    assert "Hozir aniq javobini tekşirib, sizga yozaman." == client_holding.text
 
     # DB stores pending question with owner_message_id
     row = harness.assistant._get_db().get_owner_question_by_reply(request_id=1)
@@ -276,4 +276,4 @@ async def test_uzbek_holding_reply_and_direct_answers_for_profile_questions(make
     assert o3 == Outcome.asked_owner
     send_calls = [r for r in harness.session.requests if isinstance(r, SendMessage)]
     client_holding = next(r for r in send_calls if r.chat_id == 5502)
-    assert client_holding.text == "Hozir aniq javobini tekshirib, sizga yozaman."
+    assert client_holding.text == "Hozir aniq javobini tekşirib, sizga yozaman."

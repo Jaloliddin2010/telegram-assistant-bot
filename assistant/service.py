@@ -157,40 +157,6 @@ def enforce_new_uzbek_post_processing(text: str, *, preserve_fenced_markdown: bo
     return to_new_uzbek_alphabet(text, preserve_fenced_markdown=preserve_fenced_markdown)
 
 
-_TURKISH_TO_UZ_LATIN = str.maketrans(
-    {
-        "Ş": "Sh",
-        "ş": "sh",
-        "Ç": "Ch",
-        "ç": "ch",
-        "Ğ": "G'",
-        "ğ": "g'",
-        "Ö": "O'",
-        "ö": "o'",
-        "Ü": "U",
-        "ü": "u",
-        "İ": "I",
-        "ı": "i",
-    }
-)
-_PROTECTED_SPAN_RE = re.compile(
-    r"(```[\s\S]*?```|`[^`\n]+`|https?://\S+|@[A-Za-z0-9_]+|/[A-Za-z0-9_]+)"
-)
-
-
-def to_standard_uzbek_latin(text: str) -> str:
-    """Convert any Turkish letters (ş, ç, ğ, ö, ü, ı) to standard Uzbek Latin while preserving code/URLs/handles/Cyrillic."""
-    if not text:
-        return text
-    if detect_language(text) == "ru":
-        return text
-    parts = _PROTECTED_SPAN_RE.split(text)
-    return "".join(
-        part if i % 2 == 1 else part.translate(_TURKISH_TO_UZ_LATIN)
-        for i, part in enumerate(parts)
-    )
-
-
 _REQUEST_ID_RE = re.compile(r"#(\d+)")
 
 
@@ -206,7 +172,7 @@ def _holding_reply_for_language(lang: Optional[str]) -> str:
         return "Сейчас уточню точный ответ и напишу вам."
     if lang == "en":
         return "I'll check the exact answer and get back to you shortly."
-    return "Hozir aniq javobini tekshirib, sizga yozaman."
+    return "Hozir aniq javobini tekşirib, sizga yozaman."
 
 
 class Assistant:
@@ -776,7 +742,10 @@ class Assistant:
                 logger.info(f"Gemini returned [SKIP] for chat_id={chat_id} (text_len={len(incoming_text)}).")
                 return self._record_outcome(Outcome.skipped)
 
-            clean_reply = to_standard_uzbek_latin(reply_text.strip())
+            clean_reply = enforce_new_uzbek_post_processing(
+                reply_text.strip(),
+                preserve_fenced_markdown=True,
+            )
             preview = Preview(
                 connection_id=conn_id,
                 chat_id=chat_id,
@@ -888,7 +857,7 @@ class Assistant:
         holding_text = _holding_reply_for_language(lang)
         owner_prompt = (
             f"❓ Mijoz savoli (#{request_id}, {client_label}): {incoming_text}\n\n"
-            "Shu xabarga reply qilib javob yozing — men mijozga yetkazaman."
+            "Şu xabarga reply qilib javob yozing — men mijozga yetkazaman."
         )
 
         try:
@@ -982,7 +951,7 @@ class Assistant:
                 )
         except TelegramAPIError as e:
             logger.error(f"Failed forwarding owner answer #{question['id']} to client: {e}")
-            return True, f"⚠️ Javobni mijozga yuborib bo'lmadi: {e}"
+            return True, f"⚠️ Javobni mijozga yuborib bölmadi: {e}"
 
         self.history.add(
             str(question["hist_key"]),

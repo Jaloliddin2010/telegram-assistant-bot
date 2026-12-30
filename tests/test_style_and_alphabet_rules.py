@@ -271,7 +271,7 @@ def test_dm_system_prompt_understands_typos_slang_and_dialects():
         "nech pul",
     ):
         assert sample in prompt, f"Missing shorthand example: {sample}"
-    assert "tushunmadim" in prompt.lower()
+    assert "tuşunmadim" in prompt.lower() or "tushunmadim" in prompt.lower()
     assert "latin or cyrillic" in prompt.lower()
     assert "dialect" in prompt.lower()
     assert DM_STYLE_AND_ALPHABET_RULES in prompt
@@ -307,11 +307,11 @@ def test_dm_prompt_restricts_skip_and_replies_to_short_messages():
     # Gibberish / unintelligible text must ask to rephrase instead of [[ASK_OWNER]]
     assert '"aloo ef gr"' in low
     assert '"asdf"' in low
-    assert "Uzr, xabaringizni yaxshi tushunmadim. Qaytadan aniqroq yozib yuborasizmi?" in prompt
+    assert "Uzr, xabaringizni yaxşi tuşunmadim. Qaytadan aniqroq yozib yuborasizmi?" in prompt
     assert "do not disturb the owner" in low
 
-    # Standard Uzbek Latin rules in DM system prompt (no Turkish letters outside profile/rules quote)
-    dm_without_profile = build_system_prompt("Ism: Jaloliddin", "2026-12-30 10:45:00")
-    instructions_part = dm_without_profile.split(DM_STYLE_AND_ALPHABET_RULES)[0]
-    for bad in ("ş", "ç", "ğ", "ö", "ü", "ı", "Ş", "Ç", "Ğ", "Ö", "Ü", "İ"):
-        assert bad not in instructions_part, f"Turkish letter {bad!r} found in DM instructions"
+    # New Uzbek Latin rules (ş, ç, ğ, ö) in DM system prompt
+    assert "oʻ/o' → ö" in DM_STYLE_AND_ALPHABET_RULES
+    assert "gʻ/g' → ğ" in DM_STYLE_AND_ALPHABET_RULES
+    assert "sh → ş" in DM_STYLE_AND_ALPHABET_RULES
+    assert "ch → ç" in DM_STYLE_AND_ALPHABET_RULES
