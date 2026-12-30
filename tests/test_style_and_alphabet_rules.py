@@ -295,12 +295,17 @@ def test_dm_prompt_no_repeat_greeting_and_profile_warm_examples():
     ) in prompt
 
 
-def test_dm_prompt_handles_khorezm_dialect_and_skips_pointless_chat():
+def test_dm_prompt_restricts_skip_and_replies_to_short_messages():
     profile_text = Path("profile.md").read_text(encoding="utf-8")
-    prompt = build_system_prompt(profile_text, "2026-12-25 21:40:00")
+    prompt = build_system_prompt(profile_text, "2026-12-30 10:45:00")
+    low = prompt.lower()
+
     assert "Òzi wun gòrmaka arinb durvadim" in prompt
     assert "erinib turuvdim" in prompt
-    assert "never return [[ask_owner]] for casual everyday chat" in prompt.lower()
-    assert "reply only to clear, meaningful questions" in prompt.lower()
-    assert "output exactly: [skip]" in prompt.lower()
-    assert "banter, jokes, reactions" in prompt.lower()
+    assert "never return [[ask_owner]] for casual everyday chat" in low
+    assert "never return [skip] for normal or short text messages" in low
+    for short_msg in ('"salom"', '"assalomu alaykum"', '"qalaysiz"', '"narxi?"'):
+        assert short_msg in low, f"Missing short-message guard: {short_msg}"
+    assert "spam" in low
+    assert "emoji/sticker-only" in low
+    assert '"rahmat" / "xayr"' in low
