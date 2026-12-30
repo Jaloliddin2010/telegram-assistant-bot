@@ -39,6 +39,10 @@ def test_prompt_forbids_dodging_and_requires_ask_owner_marker():
     assert "NEVER return [[ASK_OWNER]]" in loaded_prompt
     assert "06:00 – 23:00" in loaded_prompt
     assert "Return [[ASK_OWNER]] ONLY" in loaded_prompt
+    assert "sayt qancha turadi" in loaded_prompt
+    assert "bot narxi qancha" in loaded_prompt
+    assert "$150 – $2000" in loaded_prompt
+    assert "50% oldindan" in loaded_prompt
 
 
 @pytest.mark.asyncio
