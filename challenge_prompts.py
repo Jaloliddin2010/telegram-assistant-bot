@@ -30,7 +30,7 @@ _BOLD_MD_RE = re.compile(r"\*\*(.+?)\*\*", re.DOTALL)
 _ITALIC_MD_RE = re.compile(r"(?<!\*)\*(?!\s)([^\n*]+?)(?<!\s)\*(?!\*)")
 
 REQUIRED_FOOTER_HTML = (
-    '#AIEngineering | @Jumanazarov_Coder | <a href="https://t.me/ltzz_999">Aloqa</a>'
+    '🔥 #AIEngineering | 🤖 @Jumanazarov_Coder | 📩 <a href="https://t.me/ltzz_999">Aloqa</a>'
 )
 _EMOJI_RE = re.compile(
     "["
@@ -459,8 +459,9 @@ def validate_telegram_html_post(
     if re.search(r"https?://", without_anchors):
         issues.append("Matnda <a href> ichiga yashirilmagan ochiq https:// havola mavjud.")
 
-    plain = re.sub(r"<[^>]+>", "", text)
-    emoji_cnt = len(_EMOJI_RE.findall(plain))
+    body_only = text.replace(REQUIRED_FOOTER_HTML, "")
+    plain_body = re.sub(r"<[^>]+>", "", body_only)
+    emoji_cnt = len(_EMOJI_RE.findall(plain_body))
     if emoji_cnt < MIN_EMOJIS or emoji_cnt > MAX_EMOJIS:
         issues.append(f"Emoji soni {MIN_EMOJIS}–{MAX_EMOJIS} oralig'ida bo'lishi kerak, topildi: {emoji_cnt}")
 

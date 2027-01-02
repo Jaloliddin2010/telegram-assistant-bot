@@ -236,8 +236,7 @@ async def test_scheduler_registers_jobs_and_publishes_day_1_with_photo(tmp_path:
     assert fake_bot.send_photo.await_count == 1
     kwargs = fake_bot.send_photo.call_args.kwargs
     assert kwargs["parse_mode"] == "HTML"
-    assert "@Jumanazarov_Coder" in kwargs["caption"]
-    assert '<a href="https://t.me/ltzz_999">Aloqa</a>' in kwargs["caption"]
+    assert REQUIRED_FOOTER_HTML in kwargs["caption"]
     assert "<blockquote>" in kwargs["caption"]
     assert kwargs["chat_id"] == "@Jumanazarov_Coder"
 
@@ -431,7 +430,7 @@ async def test_start_menu_inline_buttons_and_challenge_commands(tmp_path: Path):
     day_photos = [r for r in session.requests if isinstance(r, SendPhoto) and r.chat_id == settings.owner_id]
     assert len(day_photos) >= 2
     assert all(p.parse_mode == "HTML" for p in day_photos)
-    assert all("@Jumanazarov_Coder" in p.caption and '<a href="https://t.me/ltzz_999">Aloqa</a>' in p.caption for p in day_photos)
+    assert all(REQUIRED_FOOTER_HTML in p.caption for p in day_photos)
     assert all("<blockquote>" in p.caption for p in day_photos)
     assert any("2-kun" in p.caption.lower() and len(p.caption) <= TELEGRAM_CAPTION_LIMIT for p in day_photos)
     assert any("3-kun" in p.caption.lower() and len(p.caption) <= TELEGRAM_CAPTION_LIMIT for p in day_photos)
