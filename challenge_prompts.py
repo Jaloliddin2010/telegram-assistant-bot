@@ -4,10 +4,11 @@ JUMANAZAROV | AI ENGINEERING (@Jumanazarov_Coder).
 
 from __future__ import annotations
 
+import html
 import re
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
-from assistant.html_formatter import to_new_uzbek_alphabet
+from assistant.html_formatter import balance_html_tags, to_new_uzbek_alphabet
 from challenge_config import (
     ALLOWED_EMOJIS,
     DIGEST_HASHTAGS,
@@ -22,7 +23,15 @@ from challenge_config import (
 
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
 _BARE_URL_RE = re.compile(r"(?<!\()https?://[^\s)>\]\"']+")
+_FENCED_CODE_BLOCK_RE = re.compile(r"```([a-zA-Z0-9_-]*)[ \t]*\r?\n(.*?)```", re.DOTALL)
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _FENCED_OR_INLINE_CODE_RE = re.compile(r"```.*?```|`[^`\n]+`", re.DOTALL)
+_BOLD_MD_RE = re.compile(r"\*\*(.+?)\*\*", re.DOTALL)
+_ITALIC_MD_RE = re.compile(r"(?<!\*)\*(?!\s)([^\n*]+?)(?<!\s)\*(?!\*)")
+
+REQUIRED_FOOTER_HTML = (
+    '#AIEngineering | @Jumanazarov_Coder | <a href="https://t.me/ltzz_999">Aloqa</a>'
+)
 _EMOJI_RE = re.compile(
     "["
     "\U0001F300-\U0001FAFF"
@@ -283,6 +292,87 @@ def _truncate_markdown_body(body: str, max_body_len: int) -> str:
     return _close_open_markdown_tokens(cut) + "..." if cut else body[:max_body_len]
 
 
+def _format_inline_md_to_html(escaped_line: str) -> str:
+    """Convert **bold** and *italic* inside an already HTML-escaped line without touching underscores."""
+    out = _BOLD_MD_RE.sub(r"<b>\1</b>", escaped_line)
+    out = _ITALIC_MD_RE.sub(r"<i>\1</i>", out)
+    return out
+
+
+def markdown_to_telegram_html(text: str) -> str:
+    """Convert Telegram-style Markdown into safe Telegram HTML (`parse_mode='HTML'`).
+
+    Preserves underscores inside `@Jumanazarov_Coder` and URLs, and converts:
+    - ``**qalin**`` -> ``<b>qalin</b>``
+    - ``*kursiv*`` -> ``<i>kursiv</i>``
+    - ``` `kod` ``` -> ``<code>kod</code>``
+    - ``> matn`` -> ``<blockquote>matn</blockquote>``
+    - ``[Matn](url)`` -> ``<a href="url">Matn</a>``
+    """
+    if not text:
+        return ""
+
+    tokens: list[str] = []
+
+    def _push_token(rendered_html: str) -> str:
+        idx = len(tokens)
+        tokens.append(rendered_html)
+        return f"@@TGHTMLTOK{idx}@@"
+
+    def _repl_fenced(match: re.Match[str]) -> str:
+        lang = (match.group(1) or "").strip().lower()
+        code_inner = html.escape((match.group(2) or "").strip("\r\n"), quote=False)
+        if lang:
+            return _push_token(f'<pre><code class="language-{html.escape(lang, quote=True)}">{code_inner}</code></pre>')
+        return _push_token(f"<pre><code>{code_inner}</code></pre>")
+
+    def _repl_inline_code(match: re.Match[str]) -> str:
+        return _push_token(f"<code>{html.escape(match.group(1), quote=False)}</code>")
+
+    def _repl_link(match: re.Match[str]) -> str:
+        label_html = _format_inline_md_to_html(html.escape(match.group(1), quote=False))
+        url_safe = html.escape(match.group(2), quote=True)
+        return _push_token(f'<a href="{url_safe}">{label_html}</a>')
+
+    working = _FENCED_CODE_BLOCK_RE.sub(_repl_fenced, text)
+    working = _INLINE_CODE_RE.sub(_repl_inline_code, working)
+    working = _MD_LINK_RE.sub(_repl_link, working)
+
+    out_lines: list[str] = []
+    quote_buf: list[str] = []
+
+    def _flush_quote() -> None:
+        if quote_buf:
+            inner = "\n".join(quote_buf)
+            out_lines.append(f"<blockquote>{inner}</blockquote>")
+            quote_buf.clear()
+
+    for raw_line in working.splitlines():
+        q_match = re.match(r"^\s*>\s?(.*)$", raw_line)
+        if q_match:
+            escaped_q = html.escape(q_match.group(1), quote=False)
+            quote_buf.append(_format_inline_md_to_html(escaped_q))
+        else:
+            _flush_quote()
+            escaped_l = html.escape(raw_line, quote=False)
+            out_lines.append(_format_inline_md_to_html(escaped_l))
+
+    _flush_quote()
+    rendered = "\n".join(out_lines)
+    for idx, tok_html in enumerate(tokens):
+        rendered = rendered.replace(f"@@TGHTMLTOK{idx}@@", tok_html)
+    return balance_html_tags(rendered).strip()
+
+
+def _prepare_clean_markdown(raw_text: str) -> str:
+    text = (raw_text or "").strip()
+    text = text.replace(REQUIRED_FOOTER, "").replace(REQUIRED_FOOTER_HTML, "").strip()
+    protected, link_tokens = _protect_markdown_links(text)
+    converted = to_new_uzbek_alphabet(protected, preserve_fenced_markdown=True)
+    restored = _restore_markdown_links(converted, link_tokens)
+    return _hide_bare_urls(restored)
+
+
 def postprocess_telegram_markdown(
     raw_text: str,
     *,
@@ -290,13 +380,7 @@ def postprocess_telegram_markdown(
     ensure_footer: bool = True,
 ) -> str:
     """Enforce New Uzbek Latin, hidden links, 3–4 emojis, exact footer, and 1024 caption limit."""
-    text = (raw_text or "").strip()
-    text = text.replace(REQUIRED_FOOTER, "").strip()
-
-    protected, link_tokens = _protect_markdown_links(text)
-    converted = to_new_uzbek_alphabet(protected, preserve_fenced_markdown=True)
-    restored = _restore_markdown_links(converted, link_tokens)
-    hidden = _hide_bare_urls(restored)
+    hidden = _prepare_clean_markdown(raw_text)
 
     limit = TELEGRAM_CAPTION_LIMIT if is_caption else TELEGRAM_MESSAGE_LIMIT
     if ensure_footer:
@@ -316,6 +400,71 @@ def postprocess_telegram_markdown(
             final_text = _truncate_markdown_body(final_text, limit)
 
     return final_text.strip()
+
+
+def postprocess_telegram_html(
+    raw_text: str,
+    *,
+    is_caption: bool = False,
+    ensure_footer: bool = True,
+) -> str:
+    """Enforce New Uzbek Latin, hidden links, 3–4 emojis, caption limit, and convert to Telegram HTML."""
+    hidden_md = _prepare_clean_markdown(raw_text)
+    limit = TELEGRAM_CAPTION_LIMIT if is_caption else TELEGRAM_MESSAGE_LIMIT
+
+    # First trim markdown safely, then convert to HTML and guarantee HTML length + balanced tags
+    if ensure_footer:
+        separator = "\n\n"
+        max_body_md = max(80, limit - len(REQUIRED_FOOTER_HTML) - len(separator) - 40)
+        body_md = _truncate_markdown_body(hidden_md, max_body_md)
+        body_md = enforce_emoji_budget(body_md)
+        body_html = markdown_to_telegram_html(body_md)
+        max_body_html = max(80, limit - len(REQUIRED_FOOTER_HTML) - len(separator))
+        if len(body_html) > max_body_html:
+            # Trim raw markdown proportionally until converted HTML fits strictly inside limit
+            lines = body_md.splitlines()
+            while len(lines) > 1 and len(markdown_to_telegram_html("\n".join(lines))) > max_body_html:
+                lines.pop()
+            body_html = markdown_to_telegram_html("\n".join(lines))
+            if len(body_html) > max_body_html:
+                body_html = balance_html_tags(body_html[: max(40, max_body_html - 3)].rsplit(" ", 1)[0] + "...")
+        return f"{body_html}{separator}{REQUIRED_FOOTER_HTML}".strip()
+
+    body_md = _truncate_markdown_body(hidden_md, max(40, limit - 40))
+    body_md = enforce_emoji_budget(body_md)
+    body_html = markdown_to_telegram_html(body_md)
+    if len(body_html) > limit:
+        body_html = balance_html_tags(body_html[: max(40, limit - 3)].rsplit(" ", 1)[0] + "...")
+    return body_html.strip()
+
+
+def validate_telegram_html_post(
+    text: str,
+    *,
+    is_caption: bool = False,
+) -> tuple[bool, list[str]]:
+    """Validate Telegram HTML length, HTML footer, hidden <a href> links, and emoji budget."""
+    issues: list[str] = []
+    if not text or not text.strip():
+        return False, ["Post matni bo'sh."]
+
+    limit = TELEGRAM_CAPTION_LIMIT if is_caption else TELEGRAM_MESSAGE_LIMIT
+    if len(text) > limit:
+        issues.append(f"Uzunlik limitdan oshdi: {len(text)} > {limit}")
+
+    if REQUIRED_FOOTER_HTML not in text:
+        issues.append("Majburiy HTML footer topilmadi.")
+
+    without_anchors = re.sub(r'<a\s+href="https?://[^"]+">.*?</a>', "", text, flags=re.IGNORECASE | re.DOTALL)
+    if re.search(r"https?://", without_anchors):
+        issues.append("Matnda <a href> ichiga yashirilmagan ochiq https:// havola mavjud.")
+
+    plain = re.sub(r"<[^>]+>", "", text)
+    emoji_cnt = len(_EMOJI_RE.findall(plain))
+    if emoji_cnt < MIN_EMOJIS or emoji_cnt > MAX_EMOJIS:
+        issues.append(f"Emoji soni {MIN_EMOJIS}–{MAX_EMOJIS} oralig'ida bo'lishi kerak, topildi: {emoji_cnt}")
+
+    return (len(issues) == 0), issues
 
 
 def validate_telegram_markdown_post(

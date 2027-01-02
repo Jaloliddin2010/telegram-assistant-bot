@@ -46,6 +46,7 @@ from challenge_prompts import (
     build_saturday_github_prompt,
     build_saturday_poll_prompt,
     build_sunday_digest_prompt,
+    postprocess_telegram_html,
     postprocess_telegram_markdown,
 )
 from make_cover import DEFAULT_OUTPUT_DIR, make_cover
@@ -225,7 +226,7 @@ async def fetch_top_github_repo(
 
 
 def build_challenge_day_fallback_markdown(day: ChallengeDay) -> str:
-    """Deterministic <=1024 Telegram Markdown caption fallback for a challenge day."""
+    """Deterministic <=1024 Telegram HTML caption fallback for a challenge day."""
     terms = " ".join(f"`{t}`" for t in day.key_terms)
     badge = "🔥 **RELIZ KUNI**" if day.is_release_day else f"💻 **{day.phase}**"
     body = (
@@ -235,11 +236,11 @@ def build_challenge_day_fallback_markdown(day: ChallengeDay) -> str:
         f"**Asosiy terminlar:** {terms}\n\n"
         f"> 🎯 **Topşiriq:** {day.mini_task}"
     )
-    return postprocess_telegram_markdown(body, is_caption=True, ensure_footer=True)
+    return postprocess_telegram_html(body, is_caption=True, ensure_footer=True)
 
 
 def build_morning_news_fallback_markdown(entry: CuratedNewsEntry) -> str:
-    """Deterministic Telegram Markdown fallback for 10:00 curated RSS news."""
+    """Deterministic Telegram HTML fallback for 10:00 curated RSS news."""
     body = (
         f"⚡️ **{entry.title}**\n\n"
         f"*{entry.summary[:240] or 'Sönggi muhim AI yangiligi.'}*\n\n"
@@ -248,7 +249,7 @@ def build_morning_news_fallback_markdown(entry: CuratedNewsEntry) -> str:
         f"> 🎯 Amaliy xulosa: Yangi imkoniyatni öz loyihangizda qöllab körişdan oldin hujjatlarini tekşiring.\n\n"
         f"{entry.default_tag}"
     )
-    return postprocess_telegram_markdown(body, is_caption=False, ensure_footer=True)
+    return postprocess_telegram_html(body, is_caption=False, ensure_footer=True)
 
 
 def build_sunday_digest_fallback_markdown(
@@ -256,7 +257,7 @@ def build_sunday_digest_fallback_markdown(
     *,
     week_num: int = 1,
 ) -> str:
-    """Deterministic Webmakon-style compact weekly #dayjest Markdown post."""
+    """Deterministic Webmakon-style compact weekly #dayjest HTML post."""
     lines = [
         f"⚡️ **Haftalik AI Dayjest #{week_num:02d}**",
         "",
@@ -273,11 +274,11 @@ def build_sunday_digest_fallback_markdown(
             DIGEST_HASHTAGS,
         ]
     )
-    return postprocess_telegram_markdown("\n".join(lines), is_caption=False, ensure_footer=True)
+    return postprocess_telegram_html("\n".join(lines), is_caption=False, ensure_footer=True)
 
 
 def build_github_spotlight_fallback_markdown(repo: dict[str, Any]) -> str:
-    """Deterministic New Uzbek Latin Markdown fallback for 10,000+ star GitHub repo."""
+    """Deterministic New Uzbek Latin HTML fallback for 10,000+ star GitHub repo."""
     desc = str(repo.get("description") or "").strip()[:220] or "AI Engineering uçun oçiq kodli loyiha."
     lang = str(repo.get("language") or "Python")
     stars = int(repo.get("stars") or 0)
@@ -290,7 +291,7 @@ def build_github_spotlight_fallback_markdown(repo: dict[str, Any]) -> str:
         f"[GitHub sahifasi]({url})\n\n"
         f"> 🎯 Amaliy maslahat: Kod tuzilmasini öqib öz agentingizga moslang."
     )
-    return postprocess_telegram_markdown(body, is_caption=False, ensure_footer=True)
+    return postprocess_telegram_html(body, is_caption=False, ensure_footer=True)
 
 
 class ChallengeStateStore:
@@ -392,7 +393,7 @@ class ChallengeChannelScheduler:
         try:
             raw = await self.llm_generate(sys_p, usr_p)
             if raw and raw.strip():
-                return postprocess_telegram_markdown(raw, is_caption=is_caption, ensure_footer=True)
+                return postprocess_telegram_html(raw, is_caption=is_caption, ensure_footer=True)
         except Exception as exc:
             logger.warning("Gemini avto-post xatoligi (fallback ishlatildi): %s", exc)
         return fallback
@@ -466,7 +467,7 @@ class ChallengeChannelScheduler:
                 chat_id=self._target_channel(),
                 photo=FSInputFile(cover_path),
                 caption=caption,
-                parse_mode="Markdown",
+                parse_mode="HTML",
             )
         if day_override is None:
             state["next_day"] = day_num + 1
@@ -505,7 +506,7 @@ class ChallengeChannelScheduler:
             await self.bot.send_message(
                 chat_id=self._target_channel(),
                 text=text,
-                parse_mode="Markdown",
+                parse_mode="HTML",
                 disable_web_page_preview=True,
             )
         seen.add(top.url)
@@ -535,7 +536,7 @@ class ChallengeChannelScheduler:
                     await self.bot.send_message(
                         chat_id=self._target_channel(),
                         text=preview["text"],
-                        parse_mode="Markdown",
+                        parse_mode="HTML",
                         disable_web_page_preview=True,
                     )
                 state["saturday_mode"] = "poll"
@@ -605,7 +606,7 @@ class ChallengeChannelScheduler:
             await self.bot.send_message(
                 chat_id=self._target_channel(),
                 text=text,
-                parse_mode="Markdown",
+                parse_mode="HTML",
                 disable_web_page_preview=True,
             )
         state["week_num"] = week_num + 1

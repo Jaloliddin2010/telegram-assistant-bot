@@ -27,11 +27,15 @@ from challenge_config import (
     WEEKLY_SCHEDULE,
 )
 from challenge_prompts import (
+    REQUIRED_FOOTER_HTML,
     SYSTEM_PROMPT,
     build_challenge_day_prompt,
     build_daily_news_prompt,
     build_sunday_digest_prompt,
+    markdown_to_telegram_html,
+    postprocess_telegram_html,
     postprocess_telegram_markdown,
+    validate_telegram_html_post,
     validate_telegram_markdown_post,
 )
 from challenge_schedule import (
@@ -131,8 +135,8 @@ def test_system_prompt_and_markdown_postprocessing_rules():
     assert ok, f"Validation issues: {issues}"
 
     fallback = build_challenge_day_fallback_markdown(CHALLENGE_DAYS[1])
-    ok_fb, issues_fb = validate_telegram_markdown_post(fallback, is_caption=True)
-    assert ok_fb, f"Fallback validation issues: {issues_fb}"
+    ok_fb, issues_fb = validate_telegram_html_post(fallback, is_caption=True)
+    assert ok_fb, f"Fallback HTML validation issues: {issues_fb}"
 
     # Verify prompt builders accept inputs cleanly
     _, news_usr = build_daily_news_prompt(
@@ -231,8 +235,37 @@ async def test_scheduler_registers_jobs_and_publishes_day_1_with_photo(tmp_path:
     assert len(res["caption"]) <= TELEGRAM_CAPTION_LIMIT
     assert fake_bot.send_photo.await_count == 1
     kwargs = fake_bot.send_photo.call_args.kwargs
-    assert kwargs["parse_mode"] == "Markdown"
+    assert kwargs["parse_mode"] == "HTML"
+    assert "@Jumanazarov_Coder" in kwargs["caption"]
+    assert '<a href="https://t.me/ltzz_999">Aloqa</a>' in kwargs["caption"]
+    assert "<blockquote>" in kwargs["caption"]
     assert kwargs["chat_id"] == "@Jumanazarov_Coder"
+
+
+def test_markdown_to_telegram_html_preserves_underscores_quotes_and_links():
+    sample = (
+        "🚀 **1-kun: AI, LLM va Token**\n\n"
+        "💻 **Poydevor**\n"
+        "*Qisqa xulosa va izoh.*\n\n"
+        "**Terminlar:** `system_prompt` `AI` <v1>\n\n"
+        "> 🎯 **Topşiriq:** Bugun `API` ulab köring.\n"
+        "> Ikkinçi qator quote.\n\n"
+        "#AIEngineering | @Jumanazarov_Coder | [Aloqa](https://t.me/ltzz_999)"
+    )
+    rendered = markdown_to_telegram_html(sample)
+    assert "<b>1-kun: AI, LLM va Token</b>" in rendered
+    assert "<i>Qisqa xulosa va izoh.</i>" in rendered
+    assert "<code>system_prompt</code>" in rendered
+    assert "&lt;v1&gt;" in rendered
+    assert "<blockquote>🎯 <b>Topşiriq:</b> Bugun <code>API</code> ulab köring.\nIkkinçi qator quote.</blockquote>" in rendered
+    assert "@Jumanazarov_Coder" in rendered
+    assert '<a href="https://t.me/ltzz_999">Aloqa</a>' in rendered
+
+    html_post = postprocess_telegram_html(sample, is_caption=True, ensure_footer=True)
+    assert len(html_post) <= TELEGRAM_CAPTION_LIMIT
+    assert REQUIRED_FOOTER_HTML in html_post
+    assert "@Jumanazarov_Coder" in html_post
+    assert "<blockquote>" in html_post
 
 
 @pytest.mark.asyncio
@@ -392,24 +425,30 @@ async def test_start_menu_inline_buttons_and_challenge_commands(tmp_path: Path):
         for r in session.requests[before_np:]
     )
 
-    # 4. /day_preview 2 (Template 1) and /day_preview 3 (Template 2) send cover photo + caption strictly to owner DM
+    # 4. /day_preview 2 (Template 1) and /day_preview 3 (Template 2) send HTML cover photo + caption strictly to owner DM
     await send_cmd("/day_preview 2")
     await send_cmd("/day_preview 3")
     day_photos = [r for r in session.requests if isinstance(r, SendPhoto) and r.chat_id == settings.owner_id]
     assert len(day_photos) >= 2
+    assert all(p.parse_mode == "HTML" for p in day_photos)
+    assert all("@Jumanazarov_Coder" in p.caption and '<a href="https://t.me/ltzz_999">Aloqa</a>' in p.caption for p in day_photos)
+    assert all("<blockquote>" in p.caption for p in day_photos)
     assert any("2-kun" in p.caption.lower() and len(p.caption) <= TELEGRAM_CAPTION_LIMIT for p in day_photos)
     assert any("3-kun" in p.caption.lower() and len(p.caption) <= TELEGRAM_CAPTION_LIMIT for p in day_photos)
 
-    # 4. /digest_preview & /github_preview send Markdown previews to owner DM
+    # 5. /digest_preview & /github_preview send HTML previews to owner DM
     await send_cmd("/digest_preview")
     digest_msg = [r for r in session.requests if isinstance(r, SendMessage)][-1]
     assert digest_msg.chat_id == settings.owner_id
+    assert digest_msg.parse_mode == "HTML"
     assert "OpenAI Agents Kit" in digest_msg.text
-    assert "[Manba](https://openai.com/news/agents-kit)" in digest_msg.text
+    assert '<a href="https://openai.com/news/agents-kit">Manba</a>' in digest_msg.text
+    assert "@Jumanazarov_Coder" in digest_msg.text
 
     await send_cmd("/github_preview")
     gh_msg = [r for r in session.requests if isinstance(r, SendMessage)][-1]
     assert gh_msg.chat_id == settings.owner_id
+    assert gh_msg.parse_mode == "HTML"
     assert "browser-use/browser-use" in gh_msg.text
 
     # 5. Inline callbacks: show_queue, show_stats, next_now_confirm + cancel + exec

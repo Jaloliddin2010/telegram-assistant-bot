@@ -1236,13 +1236,13 @@ def build_router(
                 chat_id=target_msg.chat.id,
                 photo=FSInputFile(cover_path),
                 caption=caption,
-                parse_mode="Markdown",
+                parse_mode="HTML",
             )
             return
 
         await target_msg.answer(
             res["text"],
-            parse_mode="Markdown",
+            parse_mode="HTML",
             link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
 
@@ -1262,7 +1262,7 @@ def build_router(
             chat_id=target_msg.chat.id,
             photo=FSInputFile(cover_path),
             caption=caption,
-            parse_mode="Markdown",
+            parse_mode="HTML",
         )
 
     async def _ask_next_now_confirmation(target_msg: Message, bot: Any) -> None:
@@ -1305,7 +1305,7 @@ def build_router(
             return
         await target_msg.answer(
             res["text"],
-            parse_mode="Markdown",
+            parse_mode="HTML",
             link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
 
@@ -1322,7 +1322,7 @@ def build_router(
             return
         await target_msg.answer(
             res["text"],
-            parse_mode="Markdown",
+            parse_mode="HTML",
             link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
 
