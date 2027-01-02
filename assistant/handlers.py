@@ -41,6 +41,8 @@ from assistant.news_fetcher import _normalize_url, fetch_media_news_items, prepa
 from assistant.polls import format_poll_preview_html, format_poll_results_html
 from assistant.scheduler import DailyChannelScheduler, build_special_hitl_keyboard
 from assistant.service import Assistant
+from challenge_config import CHALLENGE_DAYS
+from challenge_schedule import ChallengeChannelScheduler, ChallengeStateStore
 
 logger = logging.getLogger("assistant")
 
@@ -118,10 +120,31 @@ def _format_subscriber_delta(delta: int | None) -> str:
     return "0 (özgariş yöq)"
 
 
+def build_start_keyboard() -> InlineKeyboardMarkup:
+    """Compact owner control menu inline keyboard under /start."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="👀 Keyingi postni köriş", callback_data="next_preview"),
+                InlineKeyboardButton(text="🚀 Hozir kanalga çiqariş", callback_data="next_now_confirm"),
+            ],
+            [
+                InlineKeyboardButton(text="📅 30 kunlik reja", callback_data="show_queue"),
+                InlineKeyboardButton(text="📰 Dayjest preview", callback_data="digest_preview"),
+            ],
+            [
+                InlineKeyboardButton(text="🔥 GitHub preview", callback_data="github_preview"),
+                InlineKeyboardButton(text="📊 Kanal statistikasi", callback_data="show_stats"),
+            ],
+        ]
+    )
+
+
 def build_router(
     assistant: Assistant,
     scheduler: DailyChannelScheduler | None = None,
     queue_db: ContentQueueDB | None = None,
+    challenge_scheduler: ChallengeChannelScheduler | None = None,
 ) -> Router:
     router = Router()
     owner_id = assistant.settings.owner_id
@@ -130,6 +153,19 @@ def build_router(
         assistant.db = db
     preview_media_seen_urls: set[str] = set()
     preview_media_last_source: str | None = None
+
+    def _active_challenge_scheduler(bot: Any) -> ChallengeChannelScheduler:
+        if challenge_scheduler is not None:
+            if challenge_scheduler.bot is None:
+                challenge_scheduler.bot = bot
+            return challenge_scheduler
+        return ChallengeChannelScheduler(
+            bot=bot,
+            channel_id=assistant.channel_store.channel_id or "@Jumanazarov_Coder",
+            channel_resolver=lambda: assistant.channel_store.channel_id or "@Jumanazarov_Coder",
+            llm_generate=assistant.generator.generate,
+            state_store=ChallengeStateStore(assistant.settings.data_dir / "challenge_state.json"),
+        )
 
     # 1. Business Connection Update
     @router.business_connection()
@@ -173,62 +209,46 @@ def build_router(
 
     @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("start"))
     async def cmd_owner_start(message: Message) -> None:
-        await message.answer(assistant.start_text())
+        await message.answer(
+            assistant.start_text(),
+            reply_markup=build_start_keyboard(),
+            parse_mode="HTML",
+        )
 
     # 4. Telegram Channel Integration Commands
     @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("channel"))
     async def cmd_channel_status(message: Message) -> None:
         cs = assistant.channel_store
         chan = cs.channel_id or "❌ Ulanmagan (/setchannel orqali ulang)"
-        leads = "✅ Yoqilgan (DM)" if cs.notify_leads else "⏸ O'chirilgan"
-        comments = "✅ Yoqilgan" if cs.reply_comments else "⏸ O'chirilgan"
-        nxt = db.get_next_pending()
-        nxt_info = f"#{nxt['day_number']} ({nxt['category']})" if nxt else "Tugagan"
-        nxt_spec = db.get_next_pending_special_post()
-        spec_info = f"{nxt_spec['target_date']} ({nxt_spec['post_type']})" if nxt_spec else "Tugagan"
-        stats = db.get_backup_stats()
-        next_digest = db.get_next_digest_number()
+        leads = "✅ Yoqilgan (DM)" if cs.notify_leads else "⏸ Öçirilgan"
+        comments = "✅ Yoqilgan" if cs.reply_comments else "⏸ Öçirilgan"
+        csched = _active_challenge_scheduler(None)
+        cstate = csched.state_store.load()
+        next_day_num = int(cstate.get("next_day", 1))
+        next_day_info = (
+            f"Kun #{next_day_num:02d} — {CHALLENGE_DAYS[next_day_num].topic}"
+            if next_day_num in CHALLENGE_DAYS
+            else "Barcha 30 kun yakunlangan"
+        )
         await message.answer(
-            f"📢 <b>Telegram Kanal Integratsiyasi</b>\n\n"
-            f"• <b>Asosiy kanal:</b> <code>{chan}</code>\n"
-            f"• <b>Mijoz murojaatlari (CRM):</b> {leads} (Faqat şaxsiy botingizga)\n"
-            f"• <b>Post izohlariga avto-javob:</b> {comments}\n"
-            f"• <b>20:00 Rejasidagi navbatdagi post:</b> {nxt_info}\n"
-            f"• <b>23:00 Dekabr maxsus posti:</b> {spec_info}\n"
-            f"• <b>Yakşanba 21:00 AI Dayjest:</b> navbat #{next_digest:02d} (çiqarilgan: {stats.get('wd_published', 0)})\n"
-            f"• <b>Juma 19:00 GitHub topilmasi:</b> çiqarilgan {stats.get('rs_total', 0)} ta\n"
-            f"• <b>Poll / Quiz (Çor/Şan 19:00):</b> quiz {stats.get('cp_quiz', 0)} | sörovnoma {stats.get('cp_regular', 0)}\n\n"
-            f"<b>Haftalik Dayjest, GitHub &amp; Poll buyruqlari:</b>\n"
-            f"• <code>/digest_preview</code> — Navbatdagi Haftalik AI Dayjestni köriş\n"
-            f"• <code>/digest_now</code> — Haftalik AI Dayjestni darhol kanalga çiqariş\n"
-            f"• <code>/news_media [send]</code> — Real RSS AI yangilik (rasm/qisqa video bilan)\n"
-            f"• <code>/repo_preview</code> — Navbatdagi GitHub topilmasini köriş\n"
-            f"• <code>/repo_now</code> — GitHub topilmasini darhol kanalga çiqariş\n"
-            f"• <code>/poll_preview [quiz|regular]</code> — Navbatdagi Quiz / sörovnomani köriş\n"
-            f"• <code>/poll_results</code> — Şanba sörovnomasi ğolibini köriş\n"
-            f"• <code>/quiz_now</code> — Navbatdagi Python/AI Quizʼni kanalga yuboriş\n"
-            f"• <code>/poll_now</code> — Navbatdagi Jamoa sörovnomasini kanalga yuboriş\n\n"
-            f"<b>Dekabr 23:00 Avto-Jadval buyruqlari (11 sana):</b>\n"
-            f"• <code>/special</code> — Dekabr 2026 (23:00 avto-post) ro'yxati\n"
-            f"• <code>/preview_special [YYYY-MM-DD]</code> — Postni oldindan ko'rish (qo'lda)\n"
-            f"• <code>/special_dry_run [YYYY-MM-DD]</code> — Kod va HTML tekshiruvi\n"
-            f"• <code>/reset_special</code> — Dekabr 23:00 jadvalini qayta tiklash\n\n"
-            f"<b>Kunlik 20:00 Jadval buyruqlari:</b>\n"
-            f"• <code>/queue</code> yoki <code>/reja</code> — 30 kunlik to'liq navbat ro'yxati\n"
-            f"• <code>/preview_next</code> — Navbatdagi postni ko'rish\n"
-            f"• <code>/post_now</code> — Navbatdagi postni darhol kanalga chiqarish\n"
-            f"• <code>/dry_run</code> — Postni xatosizligini tekshirish (test)\n"
-            f"• <code>/post_day &lt;1-30&gt;</code> — Aniq kun postini ko'rish/chiqarish\n"
-            f"• <code>/reset_queue</code> — 30 kunlik rejani 1-kundan qayta tiklash\n\n"
-            f"<b>Qo'shimcha va zaxira buyruqlar:</b>\n"
-            f"• <code>/export_db</code> — SQLite bazani (.db) zaxira yuklab olish\n"
-            f"• <code>/test_backup</code> — Avtomatik zaxira (23:30) funksiyasini darhol sinash\n"
-            f"• <code>/import_db</code> — .db fayldan bazani tiklash\n"
-            f"• <code>/setchannel &lt;@kanal&gt;</code> — Kanalni ulash\n"
-            f"• <code>/preview_post &lt;mavzu&gt;</code> — Bir martalik mavzuni ko'rib chiqish\n"
-            f"• <code>/to_ig &lt;mavzu/matn&gt;</code> — @jumanazarov.coder uçun Instagram kontenti\n"
-            f"• <code>/stats</code> — Oxirgi 7 kunlik statistika va obunaçi ösişi\n"
-            f"• <code>/setleads &lt;on/off&gt;</code> — CRM bildirishnomalarini boshqarish",
+            to_new_uzbek_alphabet(
+                f"📢 <b>Telegram Kanal Integratsiyasi</b>\n\n"
+                f"• <b>Asosiy kanal:</b> <code>{chan}</code>\n"
+                f"• <b>Mijoz murojaatlari (CRM):</b> {leads}\n"
+                f"• <b>Post izohlariga avto-javob:</b> {comments}\n"
+                f"• <b>Navbatdagi chellenj posti (20:00):</b> {next_day_info}\n\n"
+                f"<b>30 kunlik çellenj &amp; avtomatik kontent buyruqlari:</b>\n"
+                f"• <code>/next_preview</code> — Keyingi postni rasm + matn bilan köriş\n"
+                f"• <code>/day_preview &lt;1..30&gt;</code> — Istalgan kun muqovasi va postini köriş\n"
+                f"• <code>/next_now</code> — Keyingi postni tasdiqlab darhol kanalga çiqariş\n"
+                f"• <code>/digest_preview</code> — Yakşanba 15:00 #dayjest preview\n"
+                f"• <code>/github_preview</code> — Şanba 12:00 (10 000+ ⭐) GitHub topilmasi\n"
+                f"• <code>/to_ig &lt;mavzu/matn&gt;</code> — @jumanazarov.coder Instagram kontenti\n"
+                f"• <code>/stats</code> — Oxirgi 7 kunlik statistika va obunaçi ösişi\n"
+                f"• <code>/setchannel &lt;@kanal&gt;</code> — Kanalni ulash\n"
+                f"• <code>/export_db</code> / <code>/import_db</code> — SQLite baza zaxirasi"
+            ),
+            reply_markup=build_start_keyboard(),
             parse_mode="HTML",
         )
 
@@ -1195,35 +1215,153 @@ def build_router(
 
     @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("digest_preview"))
     async def cmd_digest_preview(message: Message, bot: Any) -> None:
-        wait_msg = await message.answer(
-            "⏳ <i>14 ta manbadan eng sara 4–5 yangilik saralanmoqda...</i>",
+        await _send_digest_preview(message, bot)
+
+    # 4f-1b. 30-Day Challenge Preview / Publish & Curated Previews — Owner Only
+    async def _send_next_preview(target_msg: Message, bot: Any) -> None:
+        csched = _active_challenge_scheduler(bot)
+        res = await csched.preview_next_post()
+        status = res.get("status")
+        if status == "completed":
+            await target_msg.answer(
+                to_new_uzbek_alphabet("🎉 <b>Barça 30 kunlik çellenj postlari yakunlangan!</b>"),
+                parse_mode="HTML",
+            )
+            return
+
+        if res.get("slot_type") == "challenge":
+            cover_path = Path(res["cover_path"])
+            caption = res["caption"]
+            await bot.send_photo(
+                chat_id=target_msg.chat.id,
+                photo=FSInputFile(cover_path),
+                caption=caption,
+                parse_mode="Markdown",
+            )
+            return
+
+        await target_msg.answer(
+            res["text"],
+            parse_mode="Markdown",
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
+
+    async def _send_day_preview(target_msg: Message, bot: Any, day_num: int) -> None:
+        if day_num not in CHALLENGE_DAYS:
+            await target_msg.answer(
+                to_new_uzbek_alphabet(
+                    "❌ Kun raqami <code>1..30</code> oralig'ida bölişi kerak.\n"
+                    "Masalan: <code>/day_preview 1</code>"
+                ),
+                parse_mode="HTML",
+            )
+            return
+        csched = _active_challenge_scheduler(bot)
+        cover_path, caption = await csched.generate_challenge_post_package(day_num)
+        await bot.send_photo(
+            chat_id=target_msg.chat.id,
+            photo=FSInputFile(cover_path),
+            caption=caption,
+            parse_mode="Markdown",
+        )
+
+    async def _ask_next_now_confirmation(target_msg: Message, bot: Any) -> None:
+        csched = _active_challenge_scheduler(bot)
+        state = csched.state_store.load()
+        slot_kind = csched.get_next_slot_kind()
+        if slot_kind == "challenge":
+            day_num = int(state.get("next_day", 1))
+            topic = CHALLENGE_DAYS[day_num].topic if day_num in CHALLENGE_DAYS else "Yakunlangan"
+            label = f"20:00 Çellenj — Kun #{day_num}: {topic}"
+        else:
+            label = "10:00 Sara AI Yangiligi (yoki navbatdagi çellenj posti)"
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="✅ Ha, kanalga çiqariş", callback_data="next_now_exec"),
+                    InlineKeyboardButton(text="❌ Bekor qiliş", callback_data="next_now_cancel"),
+                ]
+            ]
+        )
+        await target_msg.answer(
+            to_new_uzbek_alphabet(
+                f"⚠️ <b>Rostdan ham çiqaraymi?</b>\n\n"
+                f"📌 <b>Navbatdagi post:</b> {html.escape(label)}"
+            ),
+            reply_markup=kb,
             parse_mode="HTML",
         )
-        sched = _active_scheduler(bot)
-        try:
-            digest_num, _, html_out, source_mode, report = await sched.build_weekly_digest(use_ai=True)
-            info = (
-                f"📰 <b>AI Dayjest #{digest_num:02d} Preview</b> (kanalga yuborilmadi)\n"
-                f"📡 <b>Faol manbalar:</b> <code>{report.ok_sources}/{report.total_sources}</code> | "
-                f"<b>Yozuvlar:</b> <code>{report.total_items}</code> | "
-                f"<b>Hajm:</b> <code>{len(html_out)}/{DIGEST_RECOMMENDED_MAX_CHARS}</code> (limit {TELEGRAM_MESSAGE_LIMIT}) | "
-                f"<b>Manba:</b> <code>{source_mode}</code>"
+
+    async def _send_digest_preview(target_msg: Message, bot: Any) -> None:
+        csched = _active_challenge_scheduler(bot)
+        res = await csched.preview_sunday_digest()
+        if res.get("status") != "ok":
+            await target_msg.answer(
+                to_new_uzbek_alphabet(
+                    "⚠️ Oxirgi 7 kunda 5 ta sara RSS manbadan yangi #dayjest yozuvlari topilmadi."
+                ),
+                parse_mode="HTML",
             )
-            try:
-                await wait_msg.edit_text(info, parse_mode="HTML")
-            except Exception:
-                await message.answer(info, parse_mode="HTML")
+            return
+        await target_msg.answer(
+            res["text"],
+            parse_mode="Markdown",
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
+
+    async def _send_github_preview(target_msg: Message, bot: Any) -> None:
+        csched = _active_challenge_scheduler(bot)
+        res = await csched.preview_saturday_github()
+        if res.get("status") != "ok":
+            await target_msg.answer(
+                to_new_uzbek_alphabet(
+                    "⚠️ Hozirça 10 000+ star yiğgan GitHub topilmasini olib bölmadi (keyinroq urinib köring)."
+                ),
+                parse_mode="HTML",
+            )
+            return
+        await target_msg.answer(
+            res["text"],
+            parse_mode="Markdown",
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
+
+    async def _send_challenge_plan(target_msg: Message, bot: Any) -> None:
+        csched = _active_challenge_scheduler(bot)
+        next_day = int(csched.state_store.load().get("next_day", 1))
+        lines = ["📅 <b>30 kunlik: Noldan AI Engineer'gaça (20:00 rejasi)</b>\n"]
+        for d in sorted(CHALLENGE_DAYS):
+            item = CHALLENGE_DAYS[d]
+            icon = "✅" if d < next_day else ("🚀" if d == next_day else "⏳")
+            rel = " [RELIZ]" if item.is_release_day else ""
+            lines.append(f"{icon} <b>#{d:02d}</b> — {html.escape(item.topic)}{rel}")
+        await target_msg.answer(to_new_uzbek_alphabet("\n".join(lines)), parse_mode="HTML")
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("next_preview"))
+    async def cmd_next_preview(message: Message, bot: Any) -> None:
+        await _send_next_preview(message, bot)
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("day_preview"))
+    async def cmd_day_preview(message: Message, bot: Any) -> None:
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip().isdigit():
             await message.answer(
-                html_out,
-                parse_mode="HTML",
-                link_preview_options=LinkPreviewOptions(is_disabled=True),
-            )
-        except Exception as exc:
-            err_safe = html.escape(str(exc))
-            await wait_msg.edit_text(
-                f"❌ <b>Dayjest preview xatoligi:</b> <code>{err_safe}</code>",
+                to_new_uzbek_alphabet(
+                    "Iltimos, kun raqamini kiriting (1 dan 30 gaça):\n"
+                    "Masalan: <code>/day_preview 1</code>"
+                ),
                 parse_mode="HTML",
             )
+            return
+        await _send_day_preview(message, bot, int(parts[1].strip()))
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("next_now"))
+    async def cmd_next_now(message: Message, bot: Any) -> None:
+        await _ask_next_now_confirmation(message, bot)
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("github_preview"))
+    async def cmd_github_preview(message: Message, bot: Any) -> None:
+        await _send_github_preview(message, bot)
 
     @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("digest_now"))
     async def cmd_digest_now(message: Message, bot: Any) -> None:
@@ -1482,8 +1620,7 @@ def build_router(
             except Exception:
                 await message.answer(err_text, parse_mode="HTML")
 
-    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("stats"))
-    async def cmd_stats(message: Message, bot: Any) -> None:
+    async def _send_weekly_stats(target_msg: Message, bot: Any) -> None:
         stats = db.get_weekly_stats(days=7)
         chan = assistant.channel_store.channel_id
         sub_line = "Kanal ulanmagan (<code>/setchannel</code> orqali ulang)"
@@ -1535,11 +1672,78 @@ def build_router(
             f"{tags_block}\n\n"
             f"👥 <b>Kanal obunaçilari:</b> {sub_line}"
         )
-        await message.answer(
+        await target_msg.answer(
             report_html,
             parse_mode="HTML",
             link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
+
+    @router.message(F.chat.type == "private", F.from_user.id == owner_id, Command("stats"))
+    async def cmd_stats(message: Message, bot: Any) -> None:
+        await _send_weekly_stats(message, bot)
+
+    # 4f-3. /start Inline Menu Callbacks — Owner Only
+    @router.callback_query(
+        F.data.in_({
+            "next_preview",
+            "next_now_confirm",
+            "next_now_exec",
+            "next_now_cancel",
+            "show_queue",
+            "digest_preview",
+            "github_preview",
+            "show_stats",
+        })
+    )
+    async def handle_challenge_menu_callbacks(callback: CallbackQuery, bot: Any) -> None:
+        if not callback.from_user or callback.from_user.id != owner_id:
+            await callback.answer("Ruxsat berilmagan.", show_alert=True)
+            return
+        if not callback.message:
+            await callback.answer()
+            return
+
+        action = callback.data or ""
+        await callback.answer()
+
+        if action == "next_preview":
+            await _send_next_preview(callback.message, bot)
+        elif action == "next_now_confirm":
+            await _ask_next_now_confirmation(callback.message, bot)
+        elif action == "next_now_exec":
+            csched = _active_challenge_scheduler(bot)
+            res = await csched.publish_next_now()
+            if res.get("status") == "ok":
+                detail = (
+                    f"Kun #{res['day']}"
+                    if res.get("slot_type") == "challenge"
+                    else html.escape(str(res.get("title") or "AI yangiligi"))
+                )
+                msg_text = to_new_uzbek_alphabet(
+                    f"✅ <b>Kanalga muvaffaqiyatli çiqarildi!</b> ({detail})"
+                )
+            else:
+                msg_text = to_new_uzbek_alphabet(
+                    "⚠️ Çiqariş uçun yangi post topilmadi yoki çellenj yakunlangan."
+                )
+            try:
+                await callback.message.edit_text(msg_text, parse_mode="HTML")
+            except Exception:
+                await callback.message.answer(msg_text, parse_mode="HTML")
+        elif action == "next_now_cancel":
+            cancel_text = to_new_uzbek_alphabet("❌ Kanalga çiqariş bekor qilindi.")
+            try:
+                await callback.message.edit_text(cancel_text)
+            except Exception:
+                await callback.message.answer(cancel_text)
+        elif action == "show_queue":
+            await _send_challenge_plan(callback.message, bot)
+        elif action == "digest_preview":
+            await _send_digest_preview(callback.message, bot)
+        elif action == "github_preview":
+            await _send_github_preview(callback.message, bot)
+        elif action == "show_stats":
+            await _send_weekly_stats(callback.message, bot)
 
     # 4g. Telegram Poll Vote Tracking Update Handler
     @router.poll()

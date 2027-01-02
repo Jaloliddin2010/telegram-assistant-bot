@@ -36,6 +36,7 @@ from assistant.prompts import build_system_prompt, build_user_prompt
 from assistant.scheduler import DailyChannelScheduler
 from assistant.service import build_assistant, read_profile
 from assistant.store import ensure_private_dir
+from challenge_schedule import ChallengeChannelScheduler, ChallengeStateStore
 
 logging.basicConfig(
     level=logging.INFO,
@@ -161,7 +162,21 @@ async def run_bot(settings: Settings) -> int:
     scheduler = DailyChannelScheduler(bot, assistant, settings.owner_id, db=queue_db)
     scheduler.start()
 
-    router = build_router(assistant, scheduler=scheduler, queue_db=queue_db)
+    challenge_scheduler = ChallengeChannelScheduler(
+        bot=bot,
+        channel_id=assistant.channel_store.channel_id or "@Jumanazarov_Coder",
+        channel_resolver=lambda: assistant.channel_store.channel_id or "@Jumanazarov_Coder",
+        llm_generate=assistant.generator.generate,
+        state_store=ChallengeStateStore(settings.data_dir / "challenge_state.json"),
+    )
+    challenge_scheduler.start()
+
+    router = build_router(
+        assistant,
+        scheduler=scheduler,
+        queue_db=queue_db,
+        challenge_scheduler=challenge_scheduler,
+    )
     dp.include_router(router)
 
     health_runner: web.AppRunner | None = None
@@ -206,6 +221,7 @@ async def run_bot(settings: Settings) -> int:
         assistant.cancel_all_debounces()
         if health_runner is not None:
             await health_runner.cleanup()
+        challenge_scheduler.shutdown()
         scheduler.shutdown()
         await bot.session.close()
 
